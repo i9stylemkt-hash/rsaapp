@@ -26,6 +26,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'RSA Infralink - Gerador de Dossiês Inteligente',
   description: 'Documentação técnica rápida e precisa para serviços de telecomunicações no Sul do Brasil.',
+  manifest: '/manifest.json',
 };
 
 export default function RootLayout({children}: {children: React.ReactNode}) {

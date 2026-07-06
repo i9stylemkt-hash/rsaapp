@@ -1,0 +1,49 @@
+{
+  "name": "Gerador de Dossiês - RSA Infralink",
+  "short_name": "RSA Dossiês",
+  "description": "Plataforma inteligente de captação de dados de campo e geração de Dossiês de Serviço em conformidade regulatória NR-10 e NR-35 para telecomunicações no Sul do Brasil.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a1c2e",
+  "theme_color": "#0a1c2e",
+  "orientation": "portrait",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -33,8 +33,14 @@ import {
   User,
   LogOut,
   SlidersHorizontal,
-  Workflow
+  Workflow,
+  RotateCw,
+  Crop,
+  QrCode,
+  Download
 } from 'lucide-react';
+
+import QRCode from 'qrcode';
 
 import { Dossier, DossierStep } from '../lib/db';
 
@@ -617,6 +623,25 @@ function TechnicianView({
   const [compressing, setCompressing] = useState<boolean>(false);
   const [processingIA, setProcessingIA] = useState<boolean>(false);
 
+  // States for client-side Image Editor (Rotation and Crop)
+  const [originalImage, setOriginalImage] = useState<string | null>(null);
+  const [isEditingImage, setIsEditingImage] = useState<boolean>(false);
+  const [rotation, setRotation] = useState<number>(0);
+  const [cropLeft, setCropLeft] = useState<number>(0);
+  const [cropRight, setCropRight] = useState<number>(0);
+  const [cropTop, setCropTop] = useState<number>(0);
+  const [cropBottom, setCropBottom] = useState<number>(0);
+
+  // States for Offline Backup and QR Sync
+  const [showQrModal, setShowQrModal] = useState<boolean>(false);
+  const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
+
+  // States for Hands-free Voice Commands (Web Speech API)
+  const [handsFreeActive, setHandsFreeActive] = useState<boolean>(false);
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'listening' | 'matched' | 'unrecognized'>('idle');
+  const [lastCommand, setLastCommand] = useState<string>('');
+  const recognitionRef = useRef<any>(null);
+
   // Field validation flags (Decision 2-C) - Weak Data guard inputs (derived from state)
   const forceCheckboxes = inputText.length > 0 && inputText.length < 15;
   const [checkbox1, setCheckbox1] = useState<boolean>(false);
@@ -647,6 +672,306 @@ function TechnicianView({
       }, 0);
     }
   }, [activeDossier, currentStepIdx]);
+
+  // -------------------------------------------------------------
+  // OFFLINE BACKUP & QR CODE SYNCHRONIZATION HANDLERS
+  // -------------------------------------------------------------
+  const handleExportBackup = () => {
+    try {
+      const backupData = {
+        exportedAt: new Date().toISOString(),
+        offlineSyncQueue,
+        activeDossierId: activeDossier?.id,
+        activeDossierData: activeDossier,
+      };
+      const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rsa-backup-offline-${activeDossier?.client_name.replace(/\s+/g, '-').toLowerCase()}-${new Date().toISOString().slice(0,10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      addToast('success', 'Backup Exportado', 'Fila offline e dados locais gravados em arquivo JSON com sucesso.');
+    } catch (err) {
+      console.error(err);
+      addToast('error', 'Falha no Export', 'Não foi possível gerar o arquivo de backup.');
+    }
+  };
+
+  const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const data = JSON.parse(event.target?.result as string);
+        if (data.offlineSyncQueue && Array.isArray(data.offlineSyncQueue)) {
+          const mergedQueue = [...offlineSyncQueue, ...data.offlineSyncQueue];
+          // Deduplicate items
+          const uniqueQueue = mergedQueue.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i);
+          
+          updateSyncQueue(uniqueQueue);
+          safeSetStorage('rsa_sync_queue', JSON.stringify(uniqueQueue));
+          
+          if (data.activeDossierData) {
+            onUpdateDossierLocal(data.activeDossierData);
+          }
+          addToast('success', 'Backup Restaurado', `Sincronismo importado: ${data.offlineSyncQueue.length} itens mesclados à fila offline.`);
+        } else {
+          addToast('error', 'Formato Inválido', 'O arquivo JSON não contém uma estrutura de backup RSA válida.');
+        }
+      } catch (err) {
+        console.error(err);
+        addToast('error', 'Falha na Restauração', 'Erro ao ler ou processar o arquivo de backup JSON.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleGenerateQrSync = async () => {
+    try {
+      // Create a super compact payload to ensure it fits perfectly into the QR Code capacity
+      const compactPayload = {
+        q: offlineSyncQueue.map(item => ({
+          id: item.id,
+          url: item.url,
+          m: item.method,
+          b: {
+            dossier_id: item.body?.dossier_id,
+            client_name: item.body?.client_name,
+            location_city: item.body?.location_city,
+            km_cabeamento: item.body?.km_cabeamento,
+            pontos_ancoragem: item.body?.pontos_ancoragem,
+            resistencia_ohm: item.body?.resistencia_ohm,
+            nr35_atestada: item.body?.nr35_atestada,
+            nr10_atestada: item.body?.nr10_atestada,
+            dossier_steps: item.body?.dossier_steps?.map((s: any) => ({
+              idx: s.step_index,
+              txt: s.transcribed_text,
+              ok: s.status_ok
+            }))
+          }
+        })),
+        v: "1.0"
+      };
+
+      const jsonStr = JSON.stringify(compactPayload);
+      const dataUrl = await QRCode.toDataURL(jsonStr, {
+        margin: 2,
+        width: 320,
+        color: {
+          dark: '#0a1c2e', // Navy
+          light: '#faf9f5' // Off-white
+        }
+      });
+      setQrCodeDataUrl(dataUrl);
+      setShowQrModal(true);
+      addToast('success', 'QR Code Gerado', 'Escaneie com outro dispositivo para herdar a fila de sincronismo.');
+    } catch (err) {
+      console.error("QR Code generation error:", err);
+      addToast('error', 'Fila Muito Extensa', 'Sua fila offline excede o limite prático do QR Code. Por favor utilize a exportação de backup (.JSON).');
+    }
+  };
+
+  // -------------------------------------------------------------
+  // EXPERIMENTAL WEB SPEECH API HANDS-FREE VOICE COMMAND ENGINE
+  // -------------------------------------------------------------
+  const processVoiceCommand = (text: string) => {
+    setVoiceStatus('listening');
+    let matched = false;
+    let cmd = '';
+
+    const cleanedText = text.toLowerCase().trim();
+
+    if (cleanedText.includes('salvar') || cleanedText.includes('gravar') || cleanedText.includes('guardar')) {
+      matched = true;
+      cmd = 'Salvar';
+      setLastCommand('Salvar');
+      setVoiceStatus('matched');
+      addToast('success', 'Comando Reconhecido', 'Executando gravação e sincronização da etapa ativa...');
+      handleSaveStep();
+    } else if (cleanedText.includes('próximo') || cleanedText.includes('proximo') || cleanedText.includes('avançar') || cleanedText.includes('avancar')) {
+      matched = true;
+      cmd = 'Avançar';
+      setLastCommand('Avançar');
+      setVoiceStatus('matched');
+      addToast('success', 'Comando Reconhecido', 'Avançando roteiro para a próxima etapa...');
+      if (currentStepIdx < 6) {
+        setCurrentStepIdx(prev => prev + 1);
+      } else {
+        addToast('info', 'Fim do Roteiro', 'Você já está na última etapa.');
+      }
+    } else if (cleanedText.includes('segurança') || cleanedText.includes('seguranca') || cleanedText.includes('altura') || cleanedText.includes('nr35') || cleanedText.includes('nr 35') || cleanedText.includes('conforme')) {
+      matched = true;
+      cmd = 'Marcar Conforme / NR-35';
+      setLastCommand('NR-35 Atestada');
+      setVoiceStatus('matched');
+      addToast('success', 'Comando Reconhecido', 'Selos de segurança e itens de conformidade operacional ativados!');
+      if (currentStepIdx === 4) {
+        setNr35Checked(true);
+      } else if (currentStepIdx === 5) {
+        setNr10Checked(true);
+      }
+      setCheckbox1(true);
+      setCheckbox2(true);
+      setCheckbox3(true);
+    }
+
+    if (!matched) {
+      setVoiceStatus('unrecognized');
+      setTimeout(() => {
+        setVoiceStatus('listening');
+      }, 1500);
+    } else {
+      if (typeof window !== 'undefined' && window.navigator && window.navigator.vibrate) {
+        window.navigator.vibrate([40, 30, 40]);
+      }
+      setTimeout(() => {
+        setVoiceStatus('listening');
+      }, 2000);
+    }
+  };
+
+  // Continuous speech recognition binding
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      if (handsFreeActive) {
+        setTimeout(() => setVoiceStatus('listening'), 0); // Keep visual state active to allow simulation
+      } else {
+        setTimeout(() => setVoiceStatus('idle'), 0);
+      }
+      return;
+    }
+
+    if (handsFreeActive) {
+      try {
+        const rec = new SpeechRecognition();
+        rec.continuous = true;
+        rec.interimResults = false;
+        rec.lang = 'pt-BR';
+
+        rec.onstart = () => {
+          setVoiceStatus('listening');
+        };
+
+        rec.onresult = (event: any) => {
+          const lastResultIdx = event.results.length - 1;
+          const transcript = event.results[lastResultIdx][0].transcript;
+          processVoiceCommand(transcript);
+        };
+
+        rec.onerror = (err: any) => {
+          console.warn("Speech error:", err);
+        };
+
+        rec.onend = () => {
+          // Restart immediately if active
+          if (handsFreeActive) {
+            try { rec.start(); } catch (e) {}
+          }
+        };
+
+        recognitionRef.current = rec;
+        rec.start();
+      } catch (e) {
+        console.error("Speech init crash:", e);
+      }
+    } else {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (e) {}
+        recognitionRef.current = null;
+      }
+      setTimeout(() => setVoiceStatus('idle'), 0);
+    }
+
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (e) {}
+      }
+    };
+  }, [handsFreeActive]);
+
+  // -------------------------------------------------------------
+  // CLIENT-SIDE IMAGE ROTATION & CROPPING CANVAS ENGINE
+  // -------------------------------------------------------------
+  const applyImageEdits = () => {
+    const srcToUse = originalImage || imageFile;
+    if (!srcToUse) return;
+
+    setCompressing(true);
+    setIsEditingImage(false);
+
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const isSwapped = rotation === 90 || rotation === 270;
+      const origWidth = img.width;
+      const origHeight = img.height;
+
+      // Draw original onto offscreen rotation canvas
+      const rotCanvas = document.createElement('canvas');
+      rotCanvas.width = isSwapped ? origHeight : origWidth;
+      rotCanvas.height = isSwapped ? origWidth : origHeight;
+      const rotCtx = rotCanvas.getContext('2d');
+      if (!rotCtx) {
+        setCompressing(false);
+        return;
+      }
+
+      rotCtx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
+      rotCtx.rotate((rotation * Math.PI) / 180);
+      rotCtx.drawImage(img, -origWidth / 2, -origHeight / 2);
+
+      // Crop calculation based on rotated margins
+      const rotWidth = rotCanvas.width;
+      const rotHeight = rotCanvas.height;
+
+      const xStart = (cropLeft / 100) * rotWidth;
+      const yStart = (cropTop / 100) * rotHeight;
+      const xEnd = rotWidth - (cropRight / 100) * rotWidth;
+      const yEnd = rotHeight - (cropBottom / 100) * rotHeight;
+
+      const cropW = Math.max(50, xEnd - xStart);
+      const cropH = Math.max(50, yEnd - yStart);
+
+      // Target sizing downscale to max 1200px width
+      const MAX_WIDTH = 1200;
+      let finalW = cropW;
+      let finalH = cropH;
+      if (finalW > MAX_WIDTH) {
+        finalH = Math.round((finalH * MAX_WIDTH) / finalW);
+        finalW = MAX_WIDTH;
+      }
+
+      const destCanvas = document.createElement('canvas');
+      destCanvas.width = finalW;
+      destCanvas.height = finalH;
+      const destCtx = destCanvas.getContext('2d');
+      if (!destCtx) {
+        setCompressing(false);
+        return;
+      }
+
+      destCtx.drawImage(rotCanvas, xStart, yStart, cropW, cropH, 0, 0, finalW, finalH);
+
+      const webpDataUrl = destCanvas.toDataURL('image/webp', 0.85);
+      setImageFile(webpDataUrl);
+      setOriginalImage(srcToUse); // Save source image for successive edits
+      setCompressing(false);
+      addToast('success', 'Enquadramento Efetuado', 'A imagem foi rotacionada, cortada e comprimida com sucesso.');
+    };
+    img.src = srcToUse;
+  };
 
   // Simulation of speech dictation (Preloaded technical rough scripts)
   const roughSpeechPresets = [
@@ -703,6 +1028,7 @@ function TechnicianView({
           // Exporting as WebP compressed format under 800KB (Decision 1-A)
           const webpDataUrl = canvas.toDataURL('image/webp', 0.85);
           setImageFile(webpDataUrl);
+          setOriginalImage(event.target?.result as string); // Save original raw uncompressed image
           addToast('success', 'Imagem Processada', 'Foto de campo convertida para WebP e comprimida sob 800KB para preservação de dados.');
         }
         setCompressing(false);
@@ -712,7 +1038,7 @@ function TechnicianView({
     reader.readAsDataURL(file);
   };
 
-  const handleSaveStep = async () => {
+  async function handleSaveStep() {
     // Save locally via API PUT
     if (forceCheckboxes && (!checkbox1 || !checkbox2 || !checkbox3)) {
       addToast('warning', 'Garantia de Qualidade de Dados', 'Sinalize todos os itens de checklist do Guard antes de salvar falas curtas.');
@@ -916,6 +1242,45 @@ function TechnicianView({
           </div>
         </div>
 
+        {/* Offline Backup and Share Module */}
+        <div className="liquid-glass p-4 rounded-xl border border-white/10 flex flex-col gap-3">
+          <div className="flex items-center gap-2 pb-1.5 border-b border-white/5">
+            <QrCode className="w-4 h-4 text-brand-cyan" />
+            <h4 className="text-xs font-display font-bold text-brand-offwhite uppercase tracking-wider">Sincronismo & Backup</h4>
+          </div>
+          <p className="text-[10px] text-brand-muted leading-relaxed">
+            Sincronize ou salve a fila offline ({offlineSyncQueue.length} itens pendentes) em áreas com blackout total de conectividade.
+          </p>
+          
+          <div className="grid grid-cols-2 gap-2 mt-1">
+            <button
+              onClick={handleExportBackup}
+              className="flex items-center justify-center gap-1.5 bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono uppercase py-2 px-1 rounded-lg transition-all cursor-pointer text-brand-offwhite"
+            >
+              <Download className="w-3 h-3 text-brand-cyan" /> Exportar JSON
+            </button>
+            <button
+              onClick={handleGenerateQrSync}
+              disabled={offlineSyncQueue.length === 0}
+              className="flex items-center justify-center gap-1.5 bg-brand-cyan/15 hover:bg-brand-cyan/25 disabled:opacity-40 disabled:hover:bg-brand-cyan/15 border border-brand-cyan/30 text-[10px] font-mono uppercase py-2 px-1 rounded-lg transition-all cursor-pointer text-brand-cyan font-bold"
+            >
+              <QrCode className="w-3 h-3" /> QR Sincronizar
+            </button>
+          </div>
+
+          {/* Import JSON area */}
+          <div className="border border-dashed border-white/15 hover:border-brand-cyan/40 rounded-lg p-2 text-center bg-white/5 relative transition-all">
+            <Upload className="w-3.5 h-3.5 text-brand-cyan/60 mx-auto mb-1" />
+            <span className="text-[9px] font-mono text-brand-muted uppercase block">Importar Arquivo Backup</span>
+            <input
+              type="file"
+              accept=".json"
+              onChange={handleImportBackup}
+              className="absolute inset-0 opacity-0 cursor-pointer"
+            />
+          </div>
+        </div>
+
         {/* Vertical PWA wizard steps */}
         <div className="liquid-glass p-4 rounded-xl border border-white/10 flex-1 flex flex-col gap-2">
           <div className="flex items-center gap-2 pb-2 border-b border-white/10">
@@ -969,8 +1334,14 @@ function TechnicianView({
                 <label className="text-[8px] font-mono text-brand-muted block uppercase">Cabos (km)</label>
                 <input
                   type="number"
-                  value={kmCab}
-                  onChange={(e) => setKmCab(Number(e.target.value))}
+                  min="0"
+                  value={kmCab || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '') { setKmCab(0); return; }
+                    const num = Number(val);
+                    if (num >= 0) setKmCab(num);
+                  }}
                   className="w-full bg-white/5 border border-white/20 rounded py-1 px-1.5 text-xs text-brand-offwhite text-center focus:outline-none focus:border-brand-cyan"
                 />
               </div>
@@ -978,19 +1349,42 @@ function TechnicianView({
                 <label className="text-[8px] font-mono text-brand-muted block uppercase">Ancoragens</label>
                 <input
                   type="number"
-                  value={pontosAnc}
-                  onChange={(e) => setPontosAnc(Number(e.target.value))}
+                  min="0"
+                  value={pontosAnc || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '') { setPontosAnc(0); return; }
+                    const num = Number(val);
+                    if (num >= 0) setPontosAnc(num);
+                  }}
                   className="w-full bg-white/5 border border-white/20 rounded py-1 px-1.5 text-xs text-brand-offwhite text-center focus:outline-none focus:border-brand-cyan"
                 />
               </div>
-              <div>
-                <label className="text-[8px] font-mono text-brand-muted block uppercase">Terra (ohm)</label>
+              <div className="relative">
+                <label className={`text-[8px] font-mono block uppercase ${resOhm > 10 ? 'text-brand-orange font-bold animate-pulse' : 'text-brand-muted'}`}>
+                  {resOhm > 10 ? '⚠️ Terra (ohm)' : 'Terra (ohm)'}
+                </label>
                 <input
                   type="number"
-                  value={resOhm}
-                  onChange={(e) => setResOhm(Number(e.target.value))}
-                  className="w-full bg-white/5 border border-white/20 rounded py-1 px-1.5 text-xs text-brand-offwhite text-center focus:outline-none focus:border-brand-cyan"
+                  min="0"
+                  value={resOhm || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '') { setResOhm(0); return; }
+                    const num = Number(val);
+                    if (num >= 0) setResOhm(num);
+                  }}
+                  className={`w-full bg-white/5 border rounded py-1 px-1.5 text-xs text-center focus:outline-none transition-all ${
+                    resOhm > 10
+                      ? 'border-brand-orange shadow-[0_0_8px_rgba(244,123,32,0.4)] text-brand-orange'
+                      : 'border-white/20 text-brand-offwhite focus:border-brand-cyan'
+                  }`}
                 />
+                {resOhm > 10 && (
+                  <p className="text-[7px] text-brand-orange font-mono uppercase mt-0.5 font-bold tracking-tight text-center leading-none">
+                    Crítico &gt; 10Ω
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -1009,7 +1403,13 @@ function TechnicianView({
           <span className="text-[9px] bg-brand-cyan/10 border border-brand-cyan/25 text-brand-cyan px-1.5 py-0.5 rounded font-mono">PWA OK</span>
         </div>
 
-        <div className="liquid-glass p-6 rounded-2xl border border-white/10 flex-1 flex flex-col gap-6 relative">
+        <motion.div
+          key={currentStepIdx}
+          initial={{ opacity: 0, y: 15 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: "easeOut" }}
+          className="liquid-glass p-6 rounded-2xl border border-white/10 flex-1 flex flex-col gap-6 relative"
+        >
           
           {/* Step header */}
           <div className="flex justify-between items-start pb-4 border-b border-white/10">
@@ -1156,29 +1556,302 @@ function TechnicianView({
                   </label>
                 </div>
               )}
+
+              {/* Hands-Free Voice Command System (Experimental Web Speech API) */}
+              <div className="bg-brand-navy/60 border border-white/10 rounded-xl p-4 flex flex-col gap-3 relative overflow-hidden">
+                <div className="absolute top-0 left-0 w-1.5 h-full bg-brand-cyan" />
+                <div className="flex justify-between items-center pb-2 border-b border-white/5">
+                  <div className="flex items-center gap-2">
+                    <Mic className={`w-3.5 h-3.5 ${handsFreeActive ? 'text-brand-cyan animate-pulse' : 'text-brand-muted'}`} />
+                    <h4 className="text-xs font-display font-bold text-brand-offwhite uppercase tracking-wider">🎙️ Controle de Voz Hands-Free</h4>
+                  </div>
+                  <button
+                    onClick={() => setHandsFreeActive(!handsFreeActive)}
+                    className={`text-[9px] font-mono font-bold uppercase px-2.5 py-1 rounded transition-all cursor-pointer ${
+                      handsFreeActive 
+                        ? 'bg-brand-cyan text-brand-navy border border-brand-cyan shadow-[0_0_12px_rgba(56,214,200,0.3)]' 
+                        : 'bg-white/5 border border-white/10 text-brand-muted hover:text-brand-offwhite hover:bg-white/10'
+                    }`}
+                  >
+                    {handsFreeActive ? 'ATIVADO' : 'DESATIVADO'}
+                  </button>
+                </div>
+
+                {handsFreeActive ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between bg-white/5 p-2 rounded-lg border border-brand-cyan/20">
+                      <div className="flex items-center gap-2">
+                        {voiceStatus === 'listening' && (
+                          <div className="relative flex items-center justify-center w-5 h-5">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-brand-cyan opacity-40" />
+                            <span className="relative inline-flex rounded-full h-2 w-2 bg-brand-cyan" />
+                          </div>
+                        )}
+                        {voiceStatus === 'matched' && (
+                          <span className="w-2.5 h-2.5 bg-green-400 rounded-full animate-bounce" />
+                        )}
+                        {voiceStatus === 'unrecognized' && (
+                          <span className="w-2.5 h-2.5 bg-brand-orange rounded-full animate-pulse" />
+                        )}
+                        <span className="text-[10px] font-mono text-brand-cyan">
+                          {voiceStatus === 'listening' ? 'ESCUTANDO CAMPO...' : 
+                           voiceStatus === 'matched' ? 'COMANDO ENVIADO!' : 
+                           'SINAL AGUARDANDO...'}
+                        </span>
+                      </div>
+                      
+                      {/* Animated wave */}
+                      <div className="flex gap-0.5 items-end h-3">
+                        <div className={`w-0.5 bg-brand-cyan rounded-full transition-all duration-150 ${voiceStatus === 'listening' ? 'h-3 animate-[pulse_0.4s_infinite]' : 'h-1'}`} />
+                        <div className={`w-0.5 bg-brand-cyan rounded-full transition-all duration-150 ${voiceStatus === 'listening' ? 'h-5 animate-[pulse_0.3s_infinite_0.1s]' : 'h-1'}`} />
+                        <div className={`w-0.5 bg-brand-cyan rounded-full transition-all duration-150 ${voiceStatus === 'listening' ? 'h-2 animate-[pulse_0.5s_infinite_0.2s]' : 'h-1'}`} />
+                      </div>
+                    </div>
+
+                    <p className="text-[9px] text-brand-muted leading-relaxed">
+                      Fale claramente no microfone para acionar de forma mãos-livres (múltiplas tentativas integradas):
+                    </p>
+
+                    {/* Simulation buttons */}
+                    <div className="grid grid-cols-3 gap-1.5 mt-1">
+                      <button
+                        onClick={() => processVoiceCommand('salvar')}
+                        className="flex flex-col items-center justify-center bg-white/5 border border-white/10 p-1.5 rounded hover:bg-brand-cyan/15 hover:border-brand-cyan/30 text-center transition-all cursor-pointer"
+                      >
+                        <span className="text-[8px] font-mono text-brand-muted">SIMULAR</span>
+                        <span className="text-[10px] font-bold text-brand-offwhite">{"\"Salvar\""}</span>
+                      </button>
+                      <button
+                        onClick={() => processVoiceCommand('avançar')}
+                        className="flex flex-col items-center justify-center bg-white/5 border border-white/10 p-1.5 rounded hover:bg-brand-cyan/15 hover:border-brand-cyan/30 text-center transition-all cursor-pointer"
+                      >
+                        <span className="text-[8px] font-mono text-brand-muted">SIMULAR</span>
+                        <span className="text-[10px] font-bold text-brand-offwhite">{"\"Avançar\""}</span>
+                      </button>
+                      <button
+                        onClick={() => processVoiceCommand('segurança')}
+                        className="flex flex-col items-center justify-center bg-white/5 border border-white/10 p-1.5 rounded hover:bg-brand-cyan/15 hover:border-brand-cyan/30 text-center transition-all cursor-pointer"
+                      >
+                        <span className="text-[8px] font-mono text-brand-muted">SIMULAR</span>
+                        <span className="text-[10px] font-bold text-brand-offwhite">{"\"NR-35\""}</span>
+                      </button>
+                    </div>
+
+                    {lastCommand && (
+                      <div className="text-[9px] font-mono bg-brand-cyan/10 border border-brand-cyan/20 rounded px-2 py-1 text-center text-brand-cyan mt-1">
+                        ÚLTIMO COMANDO: <span className="font-bold uppercase">{"\"" + lastCommand + "\""}</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-brand-muted leading-relaxed">
+                    Ative para disparar salvamentos táticos, avançar telas ou marcar selos NR-35 sem tirar as mãos das ferramentas de campo.
+                  </p>
+                )}
+              </div>
             </div>
 
             {/* Right side: Camera / picture uploads */}
             <div className="flex flex-col gap-4">
               <label className="text-[10px] font-mono uppercase text-brand-muted">Registro Fotográfico Técnico</label>
               
-              {compressing ? (
+              {isEditingImage ? (
+                <div className="border border-brand-cyan/20 bg-brand-navy/80 rounded-2xl p-4 flex flex-col gap-4">
+                  <div className="flex justify-between items-center pb-2 border-b border-white/5">
+                    <div className="flex items-center gap-1.5 text-brand-cyan font-mono text-[10px] uppercase font-bold">
+                      <Crop className="w-3.5 h-3.5" />
+                      Ferramenta de Enquadramento
+                    </div>
+                    <button
+                      onClick={() => {
+                        setIsEditingImage(false);
+                        setRotation(0);
+                        setCropLeft(0);
+                        setCropRight(0);
+                        setCropTop(0);
+                        setCropBottom(0);
+                      }}
+                      className="text-[9px] font-mono text-brand-muted hover:text-brand-offwhite uppercase cursor-pointer"
+                    >
+                      Cancelar ✕
+                    </button>
+                  </div>
+
+                  {/* Relative Preview Container */}
+                  <div className="relative border border-white/10 rounded-xl overflow-hidden aspect-video bg-black/40 flex items-center justify-center">
+                    {/* The image itself rotated based on state */}
+                    <img
+                      src={originalImage || imageFile || ''}
+                      alt="Preview Original"
+                      className="max-h-full max-w-full object-contain transition-transform duration-200"
+                      style={{ transform: `rotate(${rotation}deg)` }}
+                    />
+
+                    {/* Translucent crop margins overlay */}
+                    <div className="absolute top-0 left-0 right-0 pointer-events-none" style={{ height: `${cropTop}%`, backgroundColor: 'rgba(0,0,0,0.6)' }} />
+                    <div className="absolute bottom-0 left-0 right-0 pointer-events-none" style={{ height: `${cropBottom}%`, backgroundColor: 'rgba(0,0,0,0.6)' }} />
+                    <div className="absolute top-0 bottom-0 left-0 pointer-events-none" style={{ top: `${cropTop}%`, bottom: `${cropBottom}%`, width: `${cropLeft}%`, backgroundColor: 'rgba(0,0,0,0.6)' }} />
+                    <div className="absolute top-0 bottom-0 right-0 pointer-events-none" style={{ top: `${cropTop}%`, bottom: `${cropBottom}%`, width: `${cropRight}%`, backgroundColor: 'rgba(0,0,0,0.6)' }} />
+
+                    {/* Central dotted bounding box highlighting active crop */}
+                    <div
+                      className="absolute border-2 border-dashed border-brand-cyan/60 pointer-events-none"
+                      style={{
+                        top: `${cropTop}%`,
+                        bottom: `${cropBottom}%`,
+                        left: `${cropLeft}%`,
+                        right: `${cropRight}%`
+                      }}
+                    />
+                  </div>
+
+                  {/* Controls Grid */}
+                  <div className="flex flex-col gap-3 text-xs">
+                    {/* Rotate button */}
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono uppercase text-brand-muted">Girar imagem</span>
+                      <button
+                        onClick={() => setRotation(r => (r + 90) % 360)}
+                        className="flex items-center gap-1.5 bg-brand-cyan/10 hover:bg-brand-cyan text-brand-cyan hover:text-brand-navy border border-brand-cyan/30 py-1.5 px-3 rounded font-mono text-[10px] uppercase transition-all cursor-pointer"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" /> Rotacionar 90° ({rotation}°)
+                      </button>
+                    </div>
+
+                    {/* Crop Margins Sliders */}
+                    <div className="flex flex-col gap-1.5 bg-white/5 p-3 rounded-lg border border-white/5">
+                      <div className="flex justify-between items-center pb-1 border-b border-white/5 mb-1">
+                        <span className="text-[9px] font-mono uppercase text-brand-cyan font-bold">Mapeamento de Corte (%)</span>
+                        <button
+                          onClick={() => {
+                            setCropLeft(0);
+                            setCropRight(0);
+                            setCropTop(0);
+                            setCropBottom(0);
+                          }}
+                          className="text-[8px] font-mono uppercase text-brand-muted hover:text-brand-cyan cursor-pointer"
+                        >
+                          Zerar Margens
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[10px] font-mono">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex justify-between">
+                            <span>Superior:</span>
+                            <span className="text-brand-cyan">{cropTop}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="45"
+                            value={cropTop}
+                            onChange={(e) => setCropTop(Number(e.target.value))}
+                            className="accent-brand-cyan cursor-pointer"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex justify-between">
+                            <span>Inferior:</span>
+                            <span className="text-brand-cyan">{cropBottom}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="45"
+                            value={cropBottom}
+                            onChange={(e) => setCropBottom(Number(e.target.value))}
+                            className="accent-brand-cyan cursor-pointer"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex justify-between">
+                            <span>Esquerda:</span>
+                            <span className="text-brand-cyan">{cropLeft}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="45"
+                            value={cropLeft}
+                            onChange={(e) => setCropLeft(Number(e.target.value))}
+                            className="accent-brand-cyan cursor-pointer"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex justify-between">
+                            <span>Direita:</span>
+                            <span className="text-brand-cyan">{cropRight}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="45"
+                            value={cropRight}
+                            onChange={(e) => setCropRight(Number(e.target.value))}
+                            className="accent-brand-cyan cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Actions */}
+                    <div className="grid grid-cols-2 gap-2 mt-1">
+                      <button
+                        onClick={() => {
+                          setIsEditingImage(false);
+                          setRotation(0);
+                          setCropLeft(0);
+                          setCropRight(0);
+                          setCropTop(0);
+                          setCropBottom(0);
+                        }}
+                        className="bg-white/5 hover:bg-white/10 text-brand-offwhite border border-white/10 text-[10px] font-mono uppercase py-2 rounded transition-all cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        onClick={applyImageEdits}
+                        className="bg-brand-cyan text-brand-navy hover:bg-brand-cyan/90 text-[10px] font-mono uppercase font-bold py-2 rounded transition-all cursor-pointer shadow-lg shadow-brand-cyan/20"
+                      >
+                        Salvar Ajustes
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : compressing ? (
                 <div className="border-2 border-dashed border-white/10 rounded-2xl flex-1 min-h-[220px] flex flex-col items-center justify-center gap-2 bg-white/5">
                   <RefreshCw className="w-6 h-6 text-brand-cyan animate-spin" />
                   <p className="text-[10px] font-mono uppercase text-brand-cyan">Processando compressão WebP local...</p>
                 </div>
               ) : imageFile ? (
-                <div className="border border-white/10 rounded-2xl flex-1 min-h-[220px] overflow-hidden relative group">
-                  <img src={imageFile} alt="Registro Técnico" className="w-full h-full object-cover" />
-                  <div className="absolute inset-0 bg-brand-navy/80 opacity-0 group-hover:opacity-100 transition-all flex items-center justify-center p-4">
-                    <div className="text-center">
-                      <p className="text-xs font-bold mb-1">Registro Armazenado com Sucesso</p>
-                      <p className="text-[9px] font-mono text-brand-cyan uppercase">RESOLUÇÃO: 1200PX | WEB COMPRESSED &lt; 800KB</p>
+                <div className="border border-white/10 rounded-2xl flex-1 min-h-[220px] overflow-hidden relative group flex flex-col justify-between bg-white/5">
+                  <div className="relative flex-1 min-h-[170px] aspect-video">
+                    <img src={imageFile} alt="Registro Técnico" className="w-full h-full object-cover absolute inset-0" />
+                  </div>
+                  <div className="p-3 bg-brand-navy/95 border-t border-white/10 flex items-center justify-between gap-2">
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-bold text-brand-offwhite">Registro Ativo</span>
+                      <span className="text-[8px] font-mono text-brand-cyan uppercase">WebP Otimizado &lt; 800KB</span>
+                    </div>
+                    <div className="flex gap-1.5">
                       <button
-                        onClick={() => setImageFile(null)}
-                        className="mt-3 bg-brand-orange/20 hover:bg-brand-orange text-brand-orange hover:text-brand-navy text-[10px] font-mono uppercase px-3 py-1.5 rounded transition-all inline-flex items-center gap-1"
+                        onClick={() => {
+                          setOriginalImage(imageFile);
+                          setIsEditingImage(true);
+                        }}
+                        className="bg-brand-cyan/20 hover:bg-brand-cyan hover:text-brand-navy text-brand-cyan text-[10px] font-mono uppercase px-2.5 py-1.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer font-bold border border-brand-cyan/30"
                       >
-                        <Trash className="w-3 h-3" /> Substituir
+                        <Crop className="w-3 h-3" /> Enquadrar
+                      </button>
+                      <button
+                        onClick={() => {
+                          setImageFile(null);
+                          setOriginalImage(null);
+                        }}
+                        className="bg-brand-orange/20 hover:bg-brand-orange hover:text-brand-navy text-brand-orange text-[10px] font-mono uppercase px-2.5 py-1.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash className="w-3 h-3" /> Excluir
                       </button>
                     </div>
                   </div>
@@ -1196,20 +1869,28 @@ function TechnicianView({
                     <p className="text-[8px] font-mono text-brand-muted uppercase">OU CARREGUE UM SIMULADOR DE ALTO CONTRASTE:</p>
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
-                        onClick={() => setImageFile(`https://picsum.photos/seed/techfield${currentStepIdx}/1200/900`)}
-                        className="text-[9px] font-mono uppercase bg-white/5 border border-white/10 py-1 rounded hover:bg-brand-cyan/20 hover:text-brand-cyan transition-all"
+                        onClick={() => {
+                          const url = `https://picsum.photos/seed/techfield${currentStepIdx}/1200/900`;
+                          setImageFile(url);
+                          setOriginalImage(url);
+                        }}
+                        className="text-[9px] font-mono uppercase bg-white/5 border border-white/10 py-1 rounded hover:bg-brand-cyan/20 hover:text-brand-cyan transition-all cursor-pointer"
                       >
                         Foto Técnica
                       </button>
                       <button
-                        onClick={() => setImageFile(`https://picsum.photos/seed/anchoring${currentStepIdx}/1200/900`)}
-                        className="text-[9px] font-mono uppercase bg-white/5 border border-white/10 py-1 rounded hover:bg-brand-cyan/20 hover:text-brand-cyan transition-all"
+                        onClick={() => {
+                          const url = `https://picsum.photos/seed/anchoring${currentStepIdx}/1200/900`;
+                          setImageFile(url);
+                          setOriginalImage(url);
+                        }}
+                        className="text-[9px] font-mono uppercase bg-white/5 border border-white/10 py-1 rounded hover:bg-brand-cyan/20 hover:text-brand-cyan transition-all cursor-pointer"
                       >
                         Foto Ancoragem
                       </button>
                     </div>
                   </div>
-
+ 
                   <input
                     type="file"
                     accept="image/*"
@@ -1262,8 +1943,52 @@ function TechnicianView({
               </button>
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
+
+      {/* QR Code Sinc Modal */}
+      <AnimatePresence>
+        {showQrModal && (
+          <div className="fixed inset-0 z-[9999] bg-brand-navy/90 backdrop-blur-sm flex items-center justify-center p-4">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="max-w-sm w-full bg-brand-navy border border-brand-cyan/30 p-6 rounded-2xl flex flex-col items-center gap-4 text-center shadow-[0_0_50px_rgba(56,214,200,0.15)] relative"
+            >
+              <button
+                onClick={() => setShowQrModal(false)}
+                className="absolute top-4 right-4 text-brand-muted hover:text-brand-offwhite text-sm font-mono cursor-pointer"
+              >
+                ✕
+              </button>
+              <div className="w-10 h-10 bg-brand-cyan/10 border border-brand-cyan/30 rounded-full flex items-center justify-center text-brand-cyan">
+                <QrCode className="w-5 h-5 animate-pulse" />
+              </div>
+              <div>
+                <h3 className="text-sm font-display font-bold text-brand-offwhite uppercase tracking-wider">Sincronismo de Campo</h3>
+                <p className="text-[10px] text-brand-muted mt-1 leading-normal">
+                  Aponte a câmera de outro dispositivo RSA Infralink para sincronizar a fila offline instantaneamente.
+                </p>
+              </div>
+
+              {qrCodeDataUrl ? (
+                <div className="p-3 bg-white rounded-xl border-4 border-brand-cyan/40">
+                  <img src={qrCodeDataUrl} alt="RSA Sync QR Code" className="w-60 h-60" />
+                </div>
+              ) : (
+                <div className="w-60 h-60 bg-white/5 border border-dashed border-white/10 rounded-xl flex items-center justify-center">
+                  <RefreshCw className="w-6 h-6 text-brand-cyan animate-spin" />
+                </div>
+              )}
+
+              <div className="text-[9px] font-mono text-brand-cyan bg-brand-cyan/5 border border-brand-cyan/10 rounded px-2.5 py-1.5 w-full uppercase">
+                Sinal de Retaguarda Integrado
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -1296,6 +2021,26 @@ function AdminDashboardView({
   const [narrativeChallenge, setNarrativeChallenge] = useState<string>('');
   const [narrativeClosure, setNarrativeClosure] = useState<string>('');
   const [publishing, setPublishing] = useState<boolean>(false);
+
+  // Operational metrics for Donut Chart (PWA Backoffice telemetry)
+  const countRascunho = useMemo(() => dossiers.filter(d => d.status === 'rascunho').length, [dossiers]);
+  const countPendente = useMemo(() => dossiers.filter(d => d.status === 'pendente_revisao').length, [dossiers]);
+  const countPublicado = useMemo(() => dossiers.filter(d => d.status === 'publicado').length, [dossiers]);
+  const totalDossiers = useMemo(() => countRascunho + countPendente + countPublicado, [countRascunho, countPendente, countPublicado]);
+
+  const r = 35;
+  const circ = 2 * Math.PI * r; // ~219.91
+  const pctRascunho = totalDossiers > 0 ? countRascunho / totalDossiers : 0;
+  const pctPendente = totalDossiers > 0 ? countPendente / totalDossiers : 0;
+  const pctPublicado = totalDossiers > 0 ? countPublicado / totalDossiers : 0;
+
+  const dashRascunho = pctRascunho * circ;
+  const dashPendente = pctPendente * circ;
+  const dashPublicado = pctPublicado * circ;
+
+  const offsetPublicado = 0;
+  const offsetPendente = -dashPublicado;
+  const offsetRascunho = -(dashPublicado + dashPendente);
 
   const startEditing = (d: Dossier) => {
     setEditingId(d.id);
@@ -1403,6 +2148,109 @@ function AdminDashboardView({
             <p className="text-md font-display font-bold text-brand-cyan mt-0.5">
               {dossiers.filter(d => d.status === 'publicado').length}
             </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Operational Donut Chart - Visual overview of statuses */}
+      <div className="liquid-glass p-6 rounded-2xl border border-white/10 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+        <div className="md:col-span-4 flex justify-center">
+          <div className="relative w-32 h-32 flex items-center justify-center">
+            {/* SVG Donut Chart with Motion Animations */}
+            <svg width="128" height="128" viewBox="0 0 100 100" className="-rotate-90">
+              <circle
+                cx="50"
+                cy="50"
+                r="35"
+                fill="transparent"
+                stroke="rgba(255, 255, 255, 0.05)"
+                strokeWidth="10"
+              />
+              {pctPublicado > 0 && (
+                <motion.circle
+                  initial={{ strokeDasharray: `0 ${circ}` }}
+                  animate={{ strokeDasharray: `${dashPublicado} ${circ}` }}
+                  transition={{ duration: 0.8, ease: "easeOut" }}
+                  cx="50"
+                  cy="50"
+                  r="35"
+                  fill="transparent"
+                  stroke="#38d6c8"
+                  strokeWidth="10"
+                  strokeDashoffset={offsetPublicado}
+                  strokeLinecap="round"
+                />
+              )}
+              {pctPendente > 0 && (
+                <motion.circle
+                  initial={{ strokeDasharray: `0 ${circ}` }}
+                  animate={{ strokeDasharray: `${dashPendente} ${circ}` }}
+                  transition={{ duration: 0.8, ease: "easeOut", delay: 0.15 }}
+                  cx="50"
+                  cy="50"
+                  r="35"
+                  fill="transparent"
+                  stroke="#f47b20"
+                  strokeWidth="10"
+                  strokeDashoffset={offsetPendente}
+                  strokeLinecap="round"
+                />
+              )}
+              {pctRascunho > 0 && (
+                <motion.circle
+                  initial={{ strokeDasharray: `0 ${circ}` }}
+                  animate={{ strokeDasharray: `${dashRascunho} ${circ}` }}
+                  transition={{ duration: 0.8, ease: "easeOut", delay: 0.3 }}
+                  cx="50"
+                  cy="50"
+                  r="35"
+                  fill="transparent"
+                  stroke="#64748b"
+                  strokeWidth="10"
+                  strokeDashoffset={offsetRascunho}
+                  strokeLinecap="round"
+                />
+              )}
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span className="text-xl font-display font-bold text-brand-offwhite leading-none">{totalDossiers}</span>
+              <span className="text-[8px] font-mono uppercase text-brand-muted mt-1">Dossiês</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="md:col-span-8 flex flex-col gap-3">
+          <div>
+            <h3 className="text-xs font-mono uppercase text-brand-cyan font-bold tracking-wider">Panorama de Distribuição da Operação</h3>
+            <p className="text-[10px] text-brand-muted mt-1 leading-normal">
+              Volume total de Ordens de Serviço sob monitoramento e auditoria no Eixo Sul. Dados consolidados em tempo real.
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-4 border-t border-white/5 pt-3.5 mt-1">
+            <div className="flex items-start gap-2">
+              <div className="w-2.5 h-2.5 rounded-full bg-brand-cyan mt-1 shrink-0" />
+              <div>
+                <p className="text-[10px] font-mono text-brand-muted uppercase leading-none">Publicados</p>
+                <p className="text-md font-display font-bold text-brand-cyan mt-1 leading-none">{countPublicado}</p>
+                <p className="text-[8px] text-brand-muted font-mono mt-0.5 uppercase">({(pctPublicado * 100).toFixed(0)}%)</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2">
+              <div className="w-2.5 h-2.5 rounded-full bg-brand-orange mt-1 shrink-0" />
+              <div>
+                <p className="text-[10px] font-mono text-brand-muted uppercase leading-none">Pendentes</p>
+                <p className="text-md font-display font-bold text-brand-orange mt-1 leading-none">{countPendente}</p>
+                <p className="text-[8px] text-brand-muted font-mono mt-0.5 uppercase">({(pctPendente * 100).toFixed(0)}%)</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2">
+              <div className="w-2.5 h-2.5 rounded-full bg-slate-500 mt-1 shrink-0" />
+              <div>
+                <p className="text-[10px] font-mono text-brand-muted uppercase leading-none">Rascunhos</p>
+                <p className="text-md font-display font-bold text-slate-400 mt-1 leading-none">{countRascunho}</p>
+                <p className="text-[8px] text-brand-muted font-mono mt-0.5 uppercase">({(pctRascunho * 100).toFixed(0)}%)</p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
