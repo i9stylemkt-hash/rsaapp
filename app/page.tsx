@@ -1,0 +1,1950 @@
+'use client';
+
+import React, { useState, useEffect, useRef, useTransition, useMemo } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  ShieldAlert,
+  CheckCircle,
+  FileText,
+  Smartphone,
+  Sliders,
+  Eye,
+  Check,
+  AlertTriangle,
+  Upload,
+  Mic,
+  MicOff,
+  Trash,
+  ChevronRight,
+  ExternalLink,
+  Lock,
+  ArrowRight,
+  Sparkles,
+  RefreshCw,
+  MapPin,
+  Calendar,
+  Layers,
+  Activity,
+  FileCheck,
+  CheckSquare,
+  HelpCircle,
+  Phone,
+  Send,
+  User,
+  LogOut,
+  SlidersHorizontal,
+  Workflow
+} from 'lucide-react';
+
+import { Dossier, DossierStep } from '../lib/db';
+
+// Hardcoded official WhatsApp link from Master Prompt
+const WHATSAPP_CTA = "https://wa.me/5547992780061";
+
+export interface Toast {
+  id: string;
+  type: 'success' | 'error' | 'warning' | 'info' | 'sync';
+  title: string;
+  message: string;
+  duration?: number;
+}
+
+// Memory cache fallback for sandboxed environments where localStorage is blocked
+const memoryCache: { [key: string]: string } = {};
+
+const safeGetStorage = (key: string): string | null => {
+  try {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem(key);
+  } catch (err) {
+    console.warn("Storage read blocked - using RAM fallback:", err);
+    return memoryCache[key] || null;
+  }
+};
+
+const safeSetStorage = (key: string, value: string): boolean => {
+  try {
+    if (typeof window === 'undefined') return false;
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn("Storage write blocked - using RAM fallback:", err);
+    memoryCache[key] = value;
+    return false;
+  }
+};
+
+let toastCounter = 0;
+
+export default function Home() {
+  const [activeTab, setActiveTab] = useState<'campo' | 'dubes' | 'cliente'>('campo');
+  const [dossiers, setDossiers] = useState<Dossier[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [selectedDossierId, setSelectedDossierId] = useState<string>('');
+  
+  // Toast notifications state
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const addToast = (type: Toast['type'], title: string, message: string, duration = 4000) => {
+    toastCounter++;
+    const id = `toast-${toastCounter}`;
+    setToasts(prev => [...prev, { id, type, title, message, duration }]);
+    
+    if (duration > 0) {
+      setTimeout(() => {
+        removeToast(id);
+      }, duration);
+    }
+    return id;
+  };
+
+  const removeToast = (id: string) => {
+    setToasts(prev => prev.filter(t => t.id !== id));
+  };
+
+  // Simulated Offline and Network state
+  const [simulatedOffline, setSimulatedOffline] = useState<boolean>(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.navigator) {
+      return window.navigator.onLine;
+    }
+    return true;
+  });
+  
+  // Offline sync queue state
+  const [offlineSyncQueue, setOfflineSyncQueue] = useState<{ id: string; url: string; method: string; body: any }[]>(() => {
+    const cachedQueue = safeGetStorage('rsa_sync_queue');
+    if (cachedQueue) {
+      try {
+        return JSON.parse(cachedQueue);
+      } catch (e) {
+        console.error("Failed to parse cached sync queue:", e);
+      }
+    }
+    return [];
+  });
+
+  const networkStatus = isOnline && !simulatedOffline;
+
+  // Local storage state test flag
+  const [localStorageBlocked, setLocalStorageBlocked] = useState<boolean>(() => {
+    try {
+      if (typeof window === 'undefined') return false;
+      const testKey = '__rsa_storage_test__';
+      localStorage.setItem(testKey, 'test');
+      localStorage.removeItem(testKey);
+      return false;
+    } catch (e) {
+      return true;
+    }
+  });
+
+  // In-memory update handler for instant local PWA reflection
+  const onUpdateDossierLocal = (updatedDossier: Dossier) => {
+    setDossiers(prev => prev.map(d => d.id === updatedDossier.id ? updatedDossier : d));
+  };
+
+  // Magic Link Handshake State
+  const [magicLinkHandshake, setMagicLinkHandshake] = useState<{
+    active: boolean;
+    token: string;
+    message: string;
+    status: 'pending' | 'success' | 'error';
+  } | null>(null);
+
+  // Volatile MAP cache / In-Memory cache fallback for sandboxed environments (PWA)
+  const [inMemorySession, setInMemorySession] = useState<{
+    isAuthenticated: boolean;
+    user: string;
+    token: string;
+  } | null>(null);
+
+  // Active dossier for Field / Client view
+  const activeDossier = useMemo(() => {
+    return dossiers.find(d => d.id === selectedDossierId) || dossiers[0];
+  }, [dossiers, selectedDossierId]);
+
+  // Flush background sync queue
+  const flushSyncQueue = async (queueToFlush = offlineSyncQueue) => {
+    if (queueToFlush.length === 0) return;
+    
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || simulatedOffline) {
+      addToast('warning', 'Sincronização Suspensa', 'O dispositivo simula offline no momento. O sincronismo automático ocorrerá ao reestabelecer o sinal de rede.');
+      return;
+    }
+
+    addToast('sync', 'Sincronizando Dados', `Iniciando upload de ${queueToFlush.length} registros de campo em lote tático...`, 0);
+
+    const successfulIds: string[] = [];
+    const failedQueue: typeof offlineSyncQueue = [];
+
+    // Process in batch of max 36 with 80ms tactical delay (Decision 1-A / Decision 5)
+    const batchSize = Math.min(36, queueToFlush.length);
+    for (let i = 0; i < batchSize; i++) {
+      const item = queueToFlush[i];
+      try {
+        await new Promise(resolve => setTimeout(resolve, 80));
+
+        const response = await fetch(item.url, {
+          method: item.method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(item.body)
+        });
+
+        if (response.ok) {
+          successfulIds.push(item.id);
+        } else {
+          failedQueue.push(item);
+        }
+      } catch (err) {
+        console.error(`Error during batch sync for item ${item.id}:`, err);
+        failedQueue.push(item);
+      }
+    }
+
+    const remainingQueue = [...failedQueue, ...queueToFlush.slice(batchSize)];
+    setOfflineSyncQueue(remainingQueue);
+    safeSetStorage('rsa_sync_queue', JSON.stringify(remainingQueue));
+
+    // Clear sync toasts
+    setToasts(prev => prev.filter(t => t.type !== 'sync'));
+
+    if (successfulIds.length > 0) {
+      addToast('success', 'Atualização Efetuada', `${successfulIds.length} etapas técnicas transmitidas e consolidadas com sucesso na nuvem.`);
+      fetchDossiers();
+    }
+
+    if (failedQueue.length > 0) {
+      addToast('error', 'Falha Parcial no Sincronismo', `${failedQueue.length} registros falharam na transmissão. Tentando novamente em breve.`);
+    }
+  };
+
+  // Fetch dossiers on mount
+  const fetchDossiers = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch('/api/dossiers');
+      if (!res.ok) {
+        throw new Error(`HTTP status ${res.status}`);
+      }
+      const data = await res.json();
+      if (data.dossiers) {
+        setDossiers(data.dossiers);
+        // Automatically select the first draft or available dossier if none selected
+        if (!selectedDossierId && data.dossiers.length > 0) {
+          const draft = data.dossiers.find((d: Dossier) => d.status === 'rascunho') || data.dossiers[0];
+          setSelectedDossierId(draft.id);
+        }
+      }
+    } catch (err) {
+      console.error("Error fetching dossiers:", err);
+      addToast('error', 'Falha na Sincronização do Banco', 'Não foi possível carregar os dossiês do servidor. Ativando cache de leitura local.', 5000);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Show restricted sandbox environment warning once on mount
+  useEffect(() => {
+    if (localStorageBlocked) {
+      setTimeout(() => {
+        addToast('warning', 'Ambiente Sandbox Restrito', 'O sandbox do iFrame bloqueou o armazenamento local físico. Ativamos a persistência híbrida em RAM volátil de contingência.', 6000);
+      }, 1000);
+    }
+  }, [localStorageBlocked]);
+
+  // Monitor physical network status transitions safely
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      addToast('info', 'Sinal Restabelecido', 'Dispositivo online! Sincronizando alterações locais acumuladas...');
+      setTimeout(() => {
+        flushSyncQueue();
+      }, 1000);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      addToast('warning', 'Sinal de Rede Perdido', 'O dispositivo entrou em modo offline físico. Lógica resiliente de contingência em cache local ativa.');
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+    }
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      }
+    };
+  }, [offlineSyncQueue, simulatedOffline]);
+
+  useEffect(() => {
+    setTimeout(() => {
+      fetchDossiers();
+    }, 0);
+
+    // Simulating checking query strings (?token=... or ?os=...)
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('token');
+    const osId = params.get('os');
+
+    if (token) {
+      setTimeout(() => {
+        setMagicLinkHandshake({
+          active: true,
+          token: token,
+          message: "Detectando convite de WhatsApp... Iniciando Handshake automático via Supabase Auth...",
+          status: 'pending'
+        });
+
+        // Simulate handshake
+        setTimeout(() => {
+          setInMemorySession({
+            isAuthenticated: true,
+            user: "Técnico Especialista em Telecomunicações",
+            token: token
+          });
+          setMagicLinkHandshake(prev => prev ? {
+            ...prev,
+            message: "Conexão estabelecida! Armazenado em In-Memory Session Cache (Fallback de Sandbox de Iframe). Redirecionando para campo...",
+            status: 'success'
+          } : null);
+
+          if (osId) {
+            setSelectedDossierId(osId);
+          }
+
+          setTimeout(() => {
+            setMagicLinkHandshake(null);
+            setActiveTab('campo');
+          }, 2000);
+        }, 1800);
+      }, 0);
+    }
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-brand-navy text-brand-offwhite relative overflow-hidden flex flex-col font-sans">
+      
+      {/* Decorative Glow elements */}
+      <div className="absolute top-0 left-1/4 w-[500px] h-[500px] bg-brand-cyan/5 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute bottom-10 right-1/4 w-[600px] h-[600px] bg-brand-orange/5 rounded-full blur-3xl pointer-events-none" />
+
+      {/* Header switcher - Top bar for demonstration purposes */}
+      <header className="sticky top-0 z-50 bg-brand-navy/90 border-b border-white/10 backdrop-blur-md px-4 py-3 flex flex-col md:flex-row justify-between items-center gap-4">
+        <div className="flex items-center gap-3">
+          <div className="p-2 rounded bg-brand-cyan/10 border border-brand-cyan/25 flex items-center justify-center">
+            <Workflow className="w-6 h-6 text-brand-cyan animate-pulse" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono tracking-widest text-brand-cyan uppercase">RSA INFRALINK</span>
+              <span className="text-[9px] bg-brand-orange/20 border border-brand-orange/40 text-brand-orange px-1.5 py-0.5 rounded font-mono uppercase">Eixo Sul</span>
+            </div>
+            <h1 className="text-md font-display font-bold tracking-tight">Gerador de Dossiês Inteligente</h1>
+          </div>
+        </div>
+
+        {/* Persona Navigation Tabs */}
+        <div className="flex items-center p-1 bg-white/5 border border-white/10 rounded-lg">
+          <button
+            onClick={() => setActiveTab('campo')}
+            className={`flex items-center gap-2 px-3 py-1.5 text-xs font-display font-medium rounded-md transition-all ${
+              activeTab === 'campo'
+                ? 'bg-brand-cyan text-brand-navy font-bold shadow'
+                : 'text-brand-offwhite/70 hover:text-brand-offwhite hover:bg-white/5'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            📱 Técnico de Campo
+          </button>
+          <button
+            onClick={() => setActiveTab('dubes')}
+            className={`flex items-center gap-2 px-3 py-1.5 text-xs font-display font-medium rounded-md transition-all ${
+              activeTab === 'dubes'
+                ? 'bg-brand-cyan text-brand-navy font-bold shadow'
+                : 'text-brand-offwhite/70 hover:text-brand-offwhite hover:bg-white/5'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            🖥️ Dashboard (Revisão)
+            {dossiers.some(d => d.has_forbidden_word || d.status === 'pendente_revisao') && (
+              <span className="w-2 h-2 bg-brand-orange rounded-full animate-ping" />
+            )}
+          </button>
+          <button
+            onClick={() => setActiveTab('cliente')}
+            className={`flex items-center gap-2 px-3 py-1.5 text-xs font-display font-medium rounded-md transition-all ${
+              activeTab === 'cliente'
+                ? 'bg-brand-cyan text-brand-navy font-bold shadow'
+                : 'text-brand-offwhite/70 hover:text-brand-offwhite hover:bg-white/5'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            🌐 Visualização Cliente
+          </button>
+        </div>
+
+        <div className="flex items-center flex-wrap gap-2.5 justify-center md:justify-end">
+          {/* Simulated Offline Switcher */}
+          <button
+            onClick={() => {
+              const nextVal = !simulatedOffline;
+              setSimulatedOffline(nextVal);
+              if (nextVal) {
+                addToast('warning', 'Modo Offline Ativado', 'O dispositivo simula ausência de sinal. Alterações de campo serão salvas em cache físico local.');
+              } else {
+                addToast('success', 'Sinal de Rede Restabelecido', 'Dispositivo online! Iniciando sincronização em segundo plano dos registros acumulados...');
+                setTimeout(() => {
+                  flushSyncQueue();
+                }, 800);
+              }
+            }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-mono uppercase border cursor-pointer transition-all ${
+              simulatedOffline
+                ? 'bg-brand-orange/10 border-brand-orange text-brand-orange animate-pulse'
+                : 'bg-brand-cyan/5 border-brand-cyan/30 hover:border-brand-cyan text-brand-cyan'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${simulatedOffline ? 'bg-brand-orange animate-ping' : 'bg-brand-cyan'}`} />
+            {simulatedOffline ? 'OFFLINE (SIMULADO)' : 'REDE: ATIVA'}
+          </button>
+          
+          {/* Pending Sync Badge */}
+          {offlineSyncQueue.length > 0 && (
+            <button
+              onClick={() => flushSyncQueue()}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-[10px] font-mono bg-brand-orange/20 border border-brand-orange text-brand-orange hover:bg-brand-orange hover:text-brand-navy transition-all animate-bounce cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3 animate-spin" />
+              <span>SYNC ({offlineSyncQueue.length})</span>
+            </button>
+          )}
+
+          <a
+            href={WHATSAPP_CTA}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1.5 text-xs font-display bg-brand-orange/10 hover:bg-brand-orange/20 border border-brand-orange/40 hover:border-brand-orange text-brand-orange px-3 py-1.5 rounded-lg font-medium transition-all"
+          >
+            <Phone className="w-3.5 h-3.5" />
+            WhatsApp Comercial
+          </a>
+        </div>
+      </header>
+
+      {/* Magic Link Handshake overlay */}
+      <AnimatePresence>
+        {magicLinkHandshake && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-brand-navy/95 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div className="max-w-md w-full liquid-glass p-8 rounded-2xl border border-white/10 flex flex-col items-center text-center gap-4">
+              <div className="w-16 h-16 rounded-full bg-brand-cyan/10 border border-brand-cyan/30 flex items-center justify-center text-brand-cyan animate-bounce">
+                {magicLinkHandshake.status === 'pending' ? (
+                  <RefreshCw className="w-8 h-8 animate-spin" />
+                ) : (
+                  <CheckCircle className="w-8 h-8" />
+                )}
+              </div>
+              <h2 className="text-xl font-display font-bold">Autenticação por WhatsApp</h2>
+              <p className="text-sm text-brand-muted">{magicLinkHandshake.message}</p>
+              <div className="w-full bg-white/5 rounded-full h-1 overflow-hidden mt-2">
+                <div className="bg-brand-cyan h-full w-2/3 animate-[shimmer_1.5s_infinite]" style={{
+                  backgroundImage: 'linear-gradient(90deg, transparent, rgba(56,214,200,0.5), transparent)',
+                }} />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Main content body */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 flex flex-col gap-6">
+        
+        {loading ? (
+          <div className="flex-1 flex flex-col items-center justify-center gap-3">
+            <RefreshCw className="w-8 h-8 text-brand-cyan animate-spin" />
+            <p className="text-xs font-mono text-brand-muted uppercase">Sincronizando Banco de Dados...</p>
+          </div>
+        ) : (
+          <>
+            {/* PERSONA 1: TECNICO DE CAMPO (Checklist & PWA) */}
+            {activeTab === 'campo' && (
+              <TechnicianView
+                dossiers={dossiers}
+                activeDossier={activeDossier}
+                setSelectedDossierId={setSelectedDossierId}
+                fetchDossiers={fetchDossiers}
+                networkStatus={networkStatus}
+                addToast={addToast}
+                removeToast={removeToast}
+                offlineSyncQueue={offlineSyncQueue}
+                updateSyncQueue={setOfflineSyncQueue}
+                onUpdateDossierLocal={onUpdateDossierLocal}
+              />
+            )}
+
+            {/* PERSONA 2: DUBES DASHBOARD (Admin Inline Edit) */}
+            {activeTab === 'dubes' && (
+              <AdminDashboardView
+                dossiers={dossiers}
+                fetchDossiers={fetchDossiers}
+                setSelectedDossierId={setSelectedDossierId}
+                setActiveTab={setActiveTab}
+                networkStatus={networkStatus}
+                addToast={addToast}
+              />
+            )}
+
+            {/* PERSONA 3: PUBLIC DOSSIER (Client view in Liquid Signal theme) */}
+            {activeTab === 'cliente' && (
+              <PublicDossierView
+                dossiers={dossiers}
+                activeDossier={activeDossier}
+                setSelectedDossierId={setSelectedDossierId}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Toast Notification Center (Liquid Signal) */}
+      <div className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-3 max-w-sm w-full p-4 md:p-0 pointer-events-none">
+        <AnimatePresence>
+          {toasts.map(toast => (
+            <motion.div
+              key={toast.id}
+              initial={{ opacity: 0, y: 50, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.85, transition: { duration: 0.2 } }}
+              layout
+              className="pointer-events-auto w-full backdrop-blur-xl border rounded-xl p-4 flex gap-3 shadow-2xl relative overflow-hidden text-left"
+              style={{
+                backgroundColor: 'rgba(10, 28, 46, 0.85)',
+                borderColor: toast.type === 'success' || toast.type === 'sync'
+                  ? 'rgba(56, 214, 200, 0.25)'
+                  : toast.type === 'error' || toast.type === 'warning'
+                  ? 'rgba(244, 123, 32, 0.3)'
+                  : 'rgba(255, 255, 255, 0.15)',
+                boxShadow: toast.type === 'success' || toast.type === 'sync'
+                  ? '0 10px 30px -10px rgba(56, 214, 200, 0.15)'
+                  : toast.type === 'error' || toast.type === 'warning'
+                  ? '0 10px 30px -10px rgba(244, 123, 32, 0.15)'
+                  : '0 10px 30px -10px rgba(0, 0, 0, 0.5)',
+              }}
+            >
+              {/* Top-lit reflection border for tridimensional look */}
+              <div className="absolute top-0 left-0 right-0 h-[1px] bg-white/10" />
+
+              <div className="flex-shrink-0 mt-0.5">
+                {toast.type === 'success' && <CheckCircle className="w-5 h-5 text-brand-cyan" />}
+                {toast.type === 'error' && <ShieldAlert className="w-5 h-5 text-brand-orange" />}
+                {toast.type === 'warning' && <AlertTriangle className="w-5 h-5 text-brand-orange" />}
+                {toast.type === 'sync' && <RefreshCw className="w-5 h-5 text-brand-cyan animate-spin" />}
+                {toast.type === 'info' && <Activity className="w-5 h-5 text-brand-cyan" />}
+              </div>
+
+              <div className="flex-1 flex flex-col gap-0.5">
+                <h4 className="text-xs font-display font-bold text-brand-offwhite uppercase tracking-wide">
+                  {toast.title}
+                </h4>
+                <p className="text-[10px] text-brand-muted font-sans leading-relaxed">
+                  {toast.message}
+                </p>
+              </div>
+
+              <button
+                onClick={() => removeToast(toast.id)}
+                className="text-white/30 hover:text-white/70 text-xs font-mono p-1 self-start transition-colors"
+              >
+                ✕
+              </button>
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+
+      {/* Footer */}
+      <footer className="border-t border-white/10 bg-brand-navy/60 backdrop-blur-sm py-4 px-6 mt-12 text-center text-xs text-brand-muted font-mono flex flex-col md:flex-row justify-between items-center gap-2">
+        <div>
+          © 2026 RSA INFRALINK. Todos os direitos reservados. Operações Estritas Eixo Sul.
+        </div>
+        <div className="flex items-center gap-4">
+          <span>SINAL: 4G/LTE OK</span>
+          <span className="text-brand-cyan font-bold">Responsável Técnico: Rafael</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+// ==========================================
+// PERSONA 1: TECNICO DE CAMPO VIEW
+// ==========================================
+function TechnicianView({
+  dossiers,
+  activeDossier,
+  setSelectedDossierId,
+  fetchDossiers,
+  networkStatus,
+  addToast,
+  removeToast,
+  offlineSyncQueue,
+  updateSyncQueue,
+  onUpdateDossierLocal
+}: {
+  dossiers: Dossier[];
+  activeDossier: Dossier;
+  setSelectedDossierId: (id: string) => void;
+  fetchDossiers: () => Promise<void>;
+  networkStatus: boolean;
+  addToast: (type: Toast['type'], title: string, message: string, duration?: number) => string;
+  removeToast: (id: string) => void;
+  offlineSyncQueue: { id: string; url: string; method: string; body: any }[];
+  updateSyncQueue: (queue: { id: string; url: string; method: string; body: any }[]) => void;
+  onUpdateDossierLocal: (dossier: Dossier) => void;
+}) {
+  const [currentStepIdx, setCurrentStepIdx] = useState<number>(1);
+  const [inputText, setInputText] = useState<string>('');
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [imageFile, setImageFile] = useState<string | null>(null);
+  const [compressing, setCompressing] = useState<boolean>(false);
+  const [processingIA, setProcessingIA] = useState<boolean>(false);
+
+  // Field validation flags (Decision 2-C) - Weak Data guard inputs (derived from state)
+  const forceCheckboxes = inputText.length > 0 && inputText.length < 15;
+  const [checkbox1, setCheckbox1] = useState<boolean>(false);
+  const [checkbox2, setCheckbox2] = useState<boolean>(false);
+  const [checkbox3, setCheckbox3] = useState<boolean>(false);
+
+  // NR Checklist manual triggers (Decision 3-B)
+  const [nr35Checked, setNr35Checked] = useState<boolean>(activeDossier?.nr35_atestada || false);
+  const [nr10Checked, setNr10Checked] = useState<boolean>(activeDossier?.nr10_atestada || false);
+
+  // Metadados inputs
+  const [kmCab, setKmCab] = useState<number>(activeDossier?.km_cabeamento || 0);
+  const [pontosAnc, setPontosAnc] = useState<number>(activeDossier?.pontos_ancoragem || 0);
+  const [resOhm, setResOhm] = useState<number>(activeDossier?.resistencia_ohm || 0);
+
+  useEffect(() => {
+    if (activeDossier) {
+      setTimeout(() => {
+        setNr35Checked(activeDossier.nr35_atestada);
+        setNr10Checked(activeDossier.nr10_atestada);
+        setKmCab(activeDossier.km_cabeamento);
+        setPontosAnc(activeDossier.pontos_ancoragem);
+        setResOhm(activeDossier.resistencia_ohm);
+        
+        const currentStep = activeDossier.dossier_steps?.find(s => s.step_index === currentStepIdx);
+        setInputText(currentStep?.transcribed_text || '');
+        setImageFile(currentStep?.image_url || null);
+      }, 0);
+    }
+  }, [activeDossier, currentStepIdx]);
+
+  // Simulation of speech dictation (Preloaded technical rough scripts)
+  const roughSpeechPresets = [
+    "cabeamento na rodovia sul de caxias o poste tá meio inclinado e o supervisor falou pra esticar bem de novo",
+    "emenda na cdo feita na altura com cinto de segurança no poste 12 a atenuação deu ótima",
+    "isolamento de área completo com cones na pista e sinalização conforme norma",
+    "ensaios de aterramento terminados deu dois vírgula quatro ohms no poste principal com terrômetro digital",
+    "equipe de campo finalizou a limpeza da área de vistoria tudo ok"
+  ];
+
+  const handleSimulateDictation = () => {
+    const randomPreset = roughSpeechPresets[Math.floor(Math.random() * roughSpeechPresets.length)];
+    setIsRecording(true);
+    let i = 0;
+    setInputText("");
+    
+    const interval = setInterval(() => {
+      setInputText(prev => prev + " " + randomPreset.split(" ")[i]);
+      i++;
+      if (i >= randomPreset.split(" ").length) {
+        clearInterval(interval);
+        setIsRecording(false);
+      }
+    }, 150);
+  };
+
+  // Image upload and client-side compression (Canvas API) - Flow B
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setCompressing(true);
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+
+        // Resize down to max 1200px width (Flow B requirement)
+        const MAX_WIDTH = 1200;
+        if (width > MAX_WIDTH) {
+          height = Math.round((height * MAX_WIDTH) / width);
+          width = MAX_WIDTH;
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          // Exporting as WebP compressed format under 800KB (Decision 1-A)
+          const webpDataUrl = canvas.toDataURL('image/webp', 0.85);
+          setImageFile(webpDataUrl);
+          addToast('success', 'Imagem Processada', 'Foto de campo convertida para WebP e comprimida sob 800KB para preservação de dados.');
+        }
+        setCompressing(false);
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveStep = async () => {
+    // Save locally via API PUT
+    if (forceCheckboxes && (!checkbox1 || !checkbox2 || !checkbox3)) {
+      addToast('warning', 'Garantia de Qualidade de Dados', 'Sinalize todos os itens de checklist do Guard antes de salvar falas curtas.');
+      return;
+    }
+
+    try {
+      const updatedSteps = activeDossier.dossier_steps.map(step => {
+        if (step.step_index === currentStepIdx) {
+          return {
+            ...step,
+            transcribed_text: inputText,
+            image_url: imageFile || undefined,
+            created_at: new Date().toISOString()
+          };
+        }
+        return step;
+      });
+
+      const updatedDossier = {
+        ...activeDossier,
+        km_cabeamento: kmCab,
+        pontos_ancoragem: pontosAnc,
+        resistencia_ohm: resOhm,
+        nr35_atestada: nr35Checked,
+        nr10_atestada: nr10Checked,
+        dossier_steps: updatedSteps
+      };
+
+      // Real-time local state update (optimistic PWA feedback)
+      onUpdateDossierLocal(updatedDossier);
+
+      // Offline intercept
+      if (!networkStatus) {
+        const syncItem = {
+          id: Math.random().toString(36).substring(2, 9),
+          url: `/api/dossiers/${activeDossier.id}`,
+          method: 'PUT',
+          body: updatedDossier
+        };
+        updateSyncQueue([...offlineSyncQueue, syncItem]);
+        
+        addToast('success', 'Armazenado Offline', `Alterações da Etapa ${currentStepIdx} salvas no cache de contingência.`);
+        
+        setCheckbox1(false);
+        setCheckbox2(false);
+        setCheckbox3(false);
+        if (currentStepIdx < 6) {
+          setCurrentStepIdx(currentStepIdx + 1);
+        } else {
+          addToast('info', 'Ficha Técnica Completa', 'Todas as 6 etapas foram salvas localmente no PWA. Toque em SYNC quando recuperar o sinal.');
+        }
+        return;
+      }
+
+      // Online Save
+      try {
+        const res = await fetch(`/api/dossiers/${activeDossier.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updatedDossier)
+        });
+        
+        const data = await res.json();
+        if (res.ok) {
+          await fetchDossiers();
+          addToast('success', 'Dados de Campo Salvos', `Registro da Etapa ${currentStepIdx} sincronizado com sucesso.`);
+          
+          setCheckbox1(false);
+          setCheckbox2(false);
+          setCheckbox3(false);
+          if (currentStepIdx < 6) {
+            setCurrentStepIdx(currentStepIdx + 1);
+          } else {
+            addToast('success', 'Dossiê Concluído', 'Todas as 6 etapas técnicas sincronizadas com a retaguarda.');
+          }
+        } else {
+          addToast('error', 'Falha ao Sincronizar', `Erro do servidor: ${data.error}. Registrado no cache local de contingência.`);
+          const syncItem = {
+            id: Math.random().toString(36).substring(2, 9),
+            url: `/api/dossiers/${activeDossier.id}`,
+            method: 'PUT',
+            body: updatedDossier
+          };
+          updateSyncQueue([...offlineSyncQueue, syncItem]);
+        }
+      } catch (err) {
+        console.warn("Server update failed, caching locally:", err);
+        addToast('warning', 'Conexão Oscilando', 'Falha de rede ao transmitir. Registro salvo de forma segura no cache local do dispositivo.');
+        const syncItem = {
+          id: Math.random().toString(36).substring(2, 9),
+          url: `/api/dossiers/${activeDossier.id}`,
+          method: 'PUT',
+          body: updatedDossier
+        };
+        updateSyncQueue([...offlineSyncQueue, syncItem]);
+        
+        setCheckbox1(false);
+        setCheckbox2(false);
+        setCheckbox3(false);
+        if (currentStepIdx < 6) {
+          setCurrentStepIdx(currentStepIdx + 1);
+        }
+      }
+    } catch (err: any) {
+      console.error("Save step outer error:", err);
+      addToast('error', 'Falha Operacional', `Erro crítico na serialização local: ${err.message || err}`);
+    }
+  };
+
+  const handleProcessWithGemini = async () => {
+    if (!networkStatus) {
+      addToast('warning', 'IA Requer Conectividade', 'A consolidação semântica por Inteligência Artificial necessita de sinal de dados ativo.');
+      return;
+    }
+
+    let syncToastId = '';
+    try {
+      setProcessingIA(true);
+      syncToastId = addToast('sync', 'Processando IA (Gemini)', 'Refinando descrições técnicas de campo e consolidando narrativas corporativas...', 0);
+      
+      const updatedDossier = {
+        ...activeDossier,
+        km_cabeamento: kmCab,
+        pontos_ancoragem: pontosAnc,
+        resistencia_ohm: resOhm,
+        nr35_atestada: nr35Checked,
+        nr10_atestada: nr10Checked
+      };
+
+      await fetch(`/api/dossiers/${activeDossier.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedDossier)
+      });
+
+      const res = await fetch('/api/gemini/process', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dossier_id: activeDossier.id })
+      });
+
+      const data = await res.json();
+      
+      // Clear active loading sync toast
+      if (syncToastId) removeToast(syncToastId);
+
+      if (!res.ok) {
+        addToast('error', 'Falha Semântica', `Erro na resposta da inteligência: ${data.error || 'Timeout de processamento'}`);
+        return;
+      }
+
+      await fetchDossiers();
+
+      if (data.has_alerts) {
+        addToast('warning', 'Bloqueio de Conformidade', 'Alerta de Compliance: Termo impróprio de órgãos de classe detectado! Bloqueado para auditoria de retaguarda.');
+      } else {
+        addToast('success', 'Relatório Consolidado', 'IA refinou, formatou e consolidou o Dossiê Técnico com sucesso!');
+      }
+    } catch (err: any) {
+      console.error(err);
+      if (syncToastId) removeToast(syncToastId);
+      addToast('error', 'Falha Semântica', 'Timeout de processamento nos subsistemas do Gemini RSA. Sincronização em segundo plano ativa.');
+    } finally {
+      setProcessingIA(false);
+    }
+  };
+
+  const activeStep = activeDossier?.dossier_steps?.find(s => s.step_index === currentStepIdx);
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
+      {/* Sidebar: Checklist Navigation */}
+      <div className="lg:col-span-4 flex flex-col gap-4">
+        
+        {/* Selector of active OS/dossiers */}
+        <div className="liquid-glass p-4 rounded-xl border border-white/10 flex flex-col gap-2">
+          <label className="text-[10px] font-mono uppercase text-brand-cyan">Ordem de Serviço (OS)</label>
+          <select
+            value={activeDossier?.id || ''}
+            onChange={(e) => setSelectedDossierId(e.target.value)}
+            className="w-full bg-brand-navy/60 border border-white/20 rounded-lg py-2 px-3 text-xs text-brand-offwhite focus:outline-none focus:border-brand-cyan"
+          >
+            {dossiers.map(d => (
+              <option key={d.id} value={d.id} className="bg-brand-navy">
+                {d.client_name} - {d.location_city} ({d.location_uf})
+              </option>
+            ))}
+          </select>
+          <div className="flex justify-between items-center text-[10px] text-brand-muted mt-1">
+            <span className="font-mono">STATUS ATUAL:</span>
+            <span className={`px-1.5 py-0.5 rounded font-mono font-bold text-[9px] uppercase ${
+              activeDossier?.status === 'publicado'
+                ? 'bg-brand-cyan/20 text-brand-cyan border border-brand-cyan/40'
+                : activeDossier?.status === 'pendente_revisao'
+                ? 'bg-brand-orange/20 text-brand-orange border border-brand-orange/40'
+                : 'bg-white/10 text-brand-offwhite/70 border border-white/20'
+            }`}>
+              {activeDossier?.status}
+            </span>
+          </div>
+        </div>
+
+        {/* Vertical PWA wizard steps */}
+        <div className="liquid-glass p-4 rounded-xl border border-white/10 flex-1 flex flex-col gap-2">
+          <div className="flex items-center gap-2 pb-2 border-b border-white/10">
+            <Smartphone className="w-4 h-4 text-brand-cyan" />
+            <h3 className="text-xs font-mono uppercase text-brand-cyan font-bold">Roteiro Impositivo (PWA)</h3>
+          </div>
+          <div className="flex flex-col gap-2.5 mt-3 flex-1 overflow-y-auto">
+            {activeDossier?.dossier_steps?.map(step => {
+              const isActive = currentStepIdx === step.step_index;
+              const isCompleted = !!step.transcribed_text;
+              return (
+                <button
+                  key={step.id}
+                  onClick={() => setCurrentStepIdx(step.step_index)}
+                  className={`sidebar-step flex items-center justify-between p-3 rounded-lg border text-left transition-all ${
+                    isActive
+                      ? 'active border-brand-cyan/40 text-brand-cyan font-bold shadow-lg'
+                      : 'bg-white/5 border-white/10 hover:bg-white/10 text-brand-offwhite/80'
+                  } ${isCompleted ? 'completed' : ''}`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className={`step-circle w-5 h-5 rounded-full flex items-center justify-center font-mono text-xs font-bold transition-all ${
+                      isActive
+                        ? 'bg-brand-cyan text-brand-navy'
+                        : isCompleted
+                        ? 'bg-white/20 text-brand-offwhite'
+                        : 'bg-white/5 text-brand-muted'
+                    }`}>
+                      {step.step_index}
+                    </span>
+                    <div>
+                      <p className="text-[11px] font-display font-medium line-clamp-1">{step.step_title}</p>
+                      <p className="text-[9px] text-brand-muted font-mono">
+                        {isCompleted ? "CAPTURADO" : "PENDENTE"}
+                      </p>
+                    </div>
+                  </div>
+                  {isCompleted && (
+                    <CheckCircle className="w-3.5 h-3.5 text-brand-cyan" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Core metrics panel */}
+          <div className="pt-3 border-t border-white/10 mt-2 flex flex-col gap-2">
+            <h4 className="text-[10px] font-mono text-brand-muted uppercase">Métricas Reais de Campo</h4>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="text-[8px] font-mono text-brand-muted block uppercase">Cabos (km)</label>
+                <input
+                  type="number"
+                  value={kmCab}
+                  onChange={(e) => setKmCab(Number(e.target.value))}
+                  className="w-full bg-white/5 border border-white/20 rounded py-1 px-1.5 text-xs text-brand-offwhite text-center focus:outline-none focus:border-brand-cyan"
+                />
+              </div>
+              <div>
+                <label className="text-[8px] font-mono text-brand-muted block uppercase">Ancoragens</label>
+                <input
+                  type="number"
+                  value={pontosAnc}
+                  onChange={(e) => setPontosAnc(Number(e.target.value))}
+                  className="w-full bg-white/5 border border-white/20 rounded py-1 px-1.5 text-xs text-brand-offwhite text-center focus:outline-none focus:border-brand-cyan"
+                />
+              </div>
+              <div>
+                <label className="text-[8px] font-mono text-brand-muted block uppercase">Terra (ohm)</label>
+                <input
+                  type="number"
+                  value={resOhm}
+                  onChange={(e) => setResOhm(Number(e.target.value))}
+                  className="w-full bg-white/5 border border-white/20 rounded py-1 px-1.5 text-xs text-brand-offwhite text-center focus:outline-none focus:border-brand-cyan"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Panel: Active Step Form */}
+      <div className="lg:col-span-8 flex flex-col gap-6">
+        
+        {/* Dynamic Warning for Sandbox Offline / volatile Cache */}
+        <div className="bg-brand-cyan/5 border border-brand-cyan/20 p-3 rounded-lg flex items-center justify-between text-xs text-brand-cyan">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-brand-cyan animate-pulse" />
+            <span className="font-mono uppercase text-[10px]">CACHE DE RESILIÊNCIA: LOCAL / IN-MEMORY ATIVO (100% OFFLINE-FIRST)</span>
+          </div>
+          <span className="text-[9px] bg-brand-cyan/10 border border-brand-cyan/25 text-brand-cyan px-1.5 py-0.5 rounded font-mono">PWA OK</span>
+        </div>
+
+        <div className="liquid-glass p-6 rounded-2xl border border-white/10 flex-1 flex flex-col gap-6 relative">
+          
+          {/* Step header */}
+          <div className="flex justify-between items-start pb-4 border-b border-white/10">
+            <div>
+              <span className="text-[10px] font-mono uppercase text-brand-cyan tracking-wider">ETAPA {currentStepIdx} DE 6</span>
+              <h2 className="text-xl font-display font-bold text-brand-offwhite mt-1">{activeStep?.step_title}</h2>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 bg-brand-cyan rounded-full animate-ping" />
+              <span className="text-xs text-brand-cyan font-mono font-bold uppercase tracking-wider">CAMPO</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-1">
+            {/* Left side: Voice captures and text dictation */}
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-2">
+                <div className="flex justify-between items-center">
+                  <label className="text-[10px] font-mono uppercase text-brand-muted">Relato Falado / Escrito do Técnico</label>
+                  <span className="text-[8px] font-mono text-brand-orange uppercase">PROIBIDO TERMOS REGULATÓRIOS (ENGENHARIA/CREA)</span>
+                </div>
+                
+                {/* Simulated Audio/Speech Panel */}
+                <div className="bg-white/5 border border-white/15 p-3 rounded-xl flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      onClick={handleSimulateDictation}
+                      disabled={isRecording}
+                      className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${
+                        isRecording
+                          ? 'bg-brand-orange text-brand-navy'
+                          : 'bg-brand-cyan/10 hover:bg-brand-cyan/20 text-brand-cyan border border-brand-cyan/30'
+                      }`}
+                    >
+                      {isRecording ? <MicOff className="w-4 h-4 animate-pulse" /> : <Mic className="w-4 h-4" />}
+                    </button>
+                    <div>
+                      <p className="text-xs font-display font-bold">Ditado Tático por Voz</p>
+                      <p className="text-[9px] text-brand-muted font-mono uppercase">
+                        {isRecording ? "GRAVANDO MICRO-ÁUDIO..." : "CLIQUE PARA SIMULAR TRANSCRIÇÃO DE VOZ"}
+                      </p>
+                    </div>
+                  </div>
+                  {isRecording && (
+                    <div className="flex gap-0.5 items-end h-3">
+                      <div className="w-0.5 bg-brand-orange h-2 animate-[bounce_0.6s_infinite_0s]" />
+                      <div className="w-0.5 bg-brand-orange h-3 animate-[bounce_0.6s_infinite_0.15s]" />
+                      <div className="w-0.5 bg-brand-orange h-1 animate-[bounce_0.6s_infinite_0.3s]" />
+                      <div className="w-0.5 bg-brand-orange h-2.5 animate-[bounce_0.6s_infinite_0.45s]" />
+                    </div>
+                  )}
+                </div>
+
+                <textarea
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder="Relate os detalhes técnicos desta etapa de campo... (Ex: 'Fixação de postes e emendas de fibra...')"
+                  className="w-full bg-brand-navy/80 border border-white/20 rounded-xl py-3 px-4 text-xs text-brand-offwhite h-32 focus:outline-none focus:border-brand-cyan font-sans"
+                />
+              </div>
+
+              {/* Guard Against Weak Data (Decision 2-C) */}
+              <AnimatePresence>
+                {forceCheckboxes && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -10 }}
+                    className="p-3 bg-brand-orange/10 border border-brand-orange/30 rounded-xl flex flex-col gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-1.5 text-brand-orange font-bold font-mono text-[10px] uppercase">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Intercepção: Relato Curto / Fraco Detectado
+                    </div>
+                    <p className="text-[10px] text-brand-offwhite/80">
+                      O relato possui menos de 15 caracteres. O preenchimento dos 3 checkboxes de conformidade operacional abaixo é **IMPOSITIVO** para continuar:
+                    </p>
+                    <div className="flex flex-col gap-1.5 mt-1 font-sans text-[10px]">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checkbox1}
+                          onChange={(e) => setCheckbox1(e.target.checked)}
+                          className="rounded text-brand-orange focus:ring-brand-orange bg-brand-navy border-white/20"
+                        />
+                        <span>Confirmo alinhamento mecânico físico adequado</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checkbox2}
+                          onChange={(e) => setCheckbox2(e.target.checked)}
+                          className="rounded text-brand-orange focus:ring-brand-orange bg-brand-navy border-white/20"
+                        />
+                        <span>Garanto ancoragem estável em conformidade</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checkbox3}
+                          onChange={(e) => setCheckbox3(e.target.checked)}
+                          className="rounded text-brand-orange focus:ring-brand-orange bg-brand-navy border-white/20"
+                        />
+                        <span>Certifico área sinalizada e equipe resguardada</span>
+                      </label>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Legal Badges manually triggered in Steps 4 and 5 (Decision 3-B) */}
+              {currentStepIdx === 4 && (
+                <div className="p-3 bg-brand-cyan/10 border border-brand-cyan/30 rounded-xl flex flex-col gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 text-brand-cyan font-bold font-mono text-[10px] uppercase">
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    Auditoria de Conformidade Trabalho em Altura
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer mt-1 font-sans text-[10px]">
+                    <input
+                      type="checkbox"
+                      checked={nr35Checked}
+                      onChange={(e) => setNr35Checked(e.target.checked)}
+                      className="rounded text-brand-cyan focus:ring-brand-cyan bg-brand-navy border-white/20"
+                    />
+                    <span className="font-bold text-brand-cyan">Selo NR-35: Atestar ancoragem e segurança em altura</span>
+                  </label>
+                </div>
+              )}
+
+              {currentStepIdx === 5 && (
+                <div className="p-3 bg-brand-cyan/10 border border-brand-cyan/30 rounded-xl flex flex-col gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 text-brand-cyan font-bold font-mono text-[10px] uppercase">
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    Auditoria de Conformidade Elétrica / Aterramento
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer mt-1 font-sans text-[10px]">
+                    <input
+                      type="checkbox"
+                      checked={nr10Checked}
+                      onChange={(e) => setNr10Checked(e.target.checked)}
+                      className="rounded text-brand-cyan focus:ring-brand-cyan bg-brand-navy border-white/20"
+                    />
+                    <span className="font-bold text-brand-cyan">Selo NR-10: Atestar isolamento e ensaio de aterramento</span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Right side: Camera / picture uploads */}
+            <div className="flex flex-col gap-4">
+              <label className="text-[10px] font-mono uppercase text-brand-muted">Registro Fotográfico Técnico</label>
+              
+              {compressing ? (
+                <div className="border-2 border-dashed border-white/10 rounded-2xl flex-1 min-h-[220px] flex flex-col items-center justify-center gap-2 bg-white/5">
+                  <RefreshCw className="w-6 h-6 text-brand-cyan animate-spin" />
+                  <p className="text-[10px] font-mono uppercase text-brand-cyan">Processando compressão WebP local...</p>
+                </div>
+              ) : imageFile ? (
+                <div className="border border-white/10 rounded-2xl flex-1 min-h-[220px] overflow-hidden relative group">
+                  <img src={imageFile} alt="Registro Técnico" className="w-full h-full object-cover" />
+                  <div className="absolute inset-0 bg-brand-navy/80 opacity-0 group-hover:opacity-100 transition-all flex items-center justify-center p-4">
+                    <div className="text-center">
+                      <p className="text-xs font-bold mb-1">Registro Armazenado com Sucesso</p>
+                      <p className="text-[9px] font-mono text-brand-cyan uppercase">RESOLUÇÃO: 1200PX | WEB COMPRESSED &lt; 800KB</p>
+                      <button
+                        onClick={() => setImageFile(null)}
+                        className="mt-3 bg-brand-orange/20 hover:bg-brand-orange text-brand-orange hover:text-brand-navy text-[10px] font-mono uppercase px-3 py-1.5 rounded transition-all inline-flex items-center gap-1"
+                      >
+                        <Trash className="w-3 h-3" /> Substituir
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="border-2 border-dashed border-white/15 hover:border-brand-cyan/40 rounded-2xl flex-1 min-h-[220px] flex flex-col items-center justify-center p-6 text-center bg-white/5 hover:bg-brand-cyan/5 transition-all relative">
+                  <Upload className="w-8 h-8 text-brand-cyan/60 mb-2" />
+                  <p className="text-xs font-display font-bold">Capturar ou Carregar Foto</p>
+                  <p className="text-[10px] text-brand-muted mt-1 max-w-[200px]">
+                    Carregue a foto do local. O sistema converterá para WebP 1200px automaticamente.
+                  </p>
+                  
+                  {/* Preset photo simulator */}
+                  <div className="mt-4 flex flex-col gap-1 w-full max-w-xs">
+                    <p className="text-[8px] font-mono text-brand-muted uppercase">OU CARREGUE UM SIMULADOR DE ALTO CONTRASTE:</p>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={() => setImageFile(`https://picsum.photos/seed/techfield${currentStepIdx}/1200/900`)}
+                        className="text-[9px] font-mono uppercase bg-white/5 border border-white/10 py-1 rounded hover:bg-brand-cyan/20 hover:text-brand-cyan transition-all"
+                      >
+                        Foto Técnica
+                      </button>
+                      <button
+                        onClick={() => setImageFile(`https://picsum.photos/seed/anchoring${currentStepIdx}/1200/900`)}
+                        className="text-[9px] font-mono uppercase bg-white/5 border border-white/10 py-1 rounded hover:bg-brand-cyan/20 hover:text-brand-cyan transition-all"
+                      >
+                        Foto Ancoragem
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageUpload}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Step action buttons */}
+          <div className="pt-4 border-t border-white/10 flex justify-between items-center gap-4">
+            <button
+              onClick={() => {
+                if (currentStepIdx > 1) setCurrentStepIdx(currentStepIdx - 1);
+              }}
+              disabled={currentStepIdx === 1}
+              className="text-xs font-mono uppercase text-brand-offwhite/50 hover:text-brand-offwhite disabled:opacity-30 disabled:hover:text-brand-offwhite/50 px-3 py-1.5 transition-all"
+            >
+              Anterior
+            </button>
+
+            <div className="flex gap-2">
+              {/* Trigger AI pipeline button */}
+              <button
+                onClick={handleProcessWithGemini}
+                disabled={processingIA}
+                className="bg-brand-cyan/20 hover:bg-brand-cyan hover:text-brand-navy border border-brand-cyan/40 hover:border-brand-cyan text-brand-cyan px-4 py-2 rounded-lg text-xs font-display font-bold transition-all inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {processingIA ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    Processando IA...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Consolidar Dossiê por IA
+                  </>
+                )}
+              </button>
+
+              <button
+                onClick={handleSaveStep}
+                className="bg-brand-cyan text-brand-navy hover:bg-brand-cyan/85 px-5 py-2 rounded-lg text-xs font-display font-bold shadow-lg shadow-brand-cyan/10 transition-all inline-flex items-center gap-1"
+              >
+                Salvar Etapa
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// PERSONA 2: DUBES DASHBOARD (SUPERVISOR VIEW)
+// ==========================================
+function AdminDashboardView({
+  dossiers,
+  fetchDossiers,
+  setSelectedDossierId,
+  setActiveTab,
+  networkStatus,
+  addToast
+}: {
+  dossiers: Dossier[];
+  fetchDossiers: () => Promise<void>;
+  setSelectedDossierId: (id: string) => void;
+  setActiveTab: (tab: 'campo' | 'dubes' | 'cliente') => void;
+  networkStatus: boolean;
+  addToast: (type: Toast['type'], title: string, message: string, duration?: number) => void;
+}) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  
+  // Local edit states
+  const [clientName, setClientName] = useState<string>('');
+  const [city, setCity] = useState<string>('');
+  const [uf, setUf] = useState<string>('RS');
+  const [narrativeContext, setNarrativeContext] = useState<string>('');
+  const [narrativeChallenge, setNarrativeChallenge] = useState<string>('');
+  const [narrativeClosure, setNarrativeClosure] = useState<string>('');
+  const [publishing, setPublishing] = useState<boolean>(false);
+
+  const startEditing = (d: Dossier) => {
+    setEditingId(d.id);
+    setClientName(d.client_name);
+    setCity(d.location_city);
+    setUf(d.location_uf);
+    setNarrativeContext(d.contexto_narrativa || '');
+    setNarrativeChallenge(d.desafio_narrativa || '');
+    setNarrativeClosure(d.fechamento_tecnico || '');
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingId) return;
+
+    if (!networkStatus) {
+      addToast('warning', 'Conexão Requerida', 'Você precisa de conexão de rede ativa para salvar alterações editoriais no banco de dados.');
+      return;
+    }
+
+    try {
+      const original = dossiers.find(d => d.id === editingId);
+      if (!original) return;
+
+      const updated = {
+        ...original,
+        client_name: clientName,
+        location_city: city,
+        location_uf: uf,
+        contexto_narrativa: narrativeContext,
+        desafio_narrativa: narrativeChallenge,
+        fechamento_tecnico: narrativeClosure
+      };
+
+      const res = await fetch(`/api/dossiers/${editingId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated)
+      });
+
+      const data = await res.json();
+      if (res.ok) {
+        addToast('success', 'Relatório Salvo', 'As alterações editoriais foram armazenadas com sucesso no banco de dados.');
+        setEditingId(null);
+        await fetchDossiers();
+      } else {
+        addToast('error', 'Falha ao Salvar', `Erro do servidor: ${data.error}`);
+      }
+    } catch (err) {
+      console.error(err);
+      addToast('error', 'Erro de Transmissão', 'Falha técnica ao tentar salvar as alterações no banco de dados da RSA.');
+    }
+  };
+
+  const handlePublish = async (d: Dossier) => {
+    if (!networkStatus) {
+      addToast('warning', 'Conexão Requerida', 'Você precisa de conexão de rede ativa para assinar e publicar este dossiê.');
+      return;
+    }
+
+    try {
+      setPublishing(true);
+      const res = await fetch(`/api/dossiers/${d.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...d, status: 'publicado' })
+      });
+
+      const data = await res.json();
+      if (res.ok) {
+        addToast('success', 'Dossiê Publicado', 'O dossiê foi assinado, selado e publicado! O link comercial do cliente já está liberado.');
+        await fetchDossiers();
+        setSelectedDossierId(d.id);
+        setActiveTab('cliente');
+      } else {
+        addToast('error', 'Bloqueio de Publicação', `Erro do servidor: ${data.error}`);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-6 flex-1">
+      
+      {/* Banner */}
+      <div className="liquid-glass p-6 rounded-2xl border border-white/10 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+          <span className="text-[10px] font-mono uppercase text-brand-cyan">CONTROLE DE RETAGUARDA</span>
+          <h2 className="text-xl font-display font-bold">Dubes Dashboard de Auditoria Jurídica</h2>
+          <p className="text-xs text-brand-muted mt-1">
+            Supervisão tática de relatórios com intercepção automatizada contra multas de órgãos de classe (Bloqueio de Engenharia/CREA).
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <div className="p-3 bg-white/5 border border-white/10 rounded-xl text-center">
+            <p className="text-xs font-mono text-brand-muted">BLOQUEADOS</p>
+            <p className="text-md font-display font-bold text-brand-orange mt-0.5">
+              {dossiers.filter(d => d.has_forbidden_word).length}
+            </p>
+          </div>
+          <div className="p-3 bg-white/5 border border-white/10 rounded-xl text-center">
+            <p className="text-xs font-mono text-brand-muted">PUBLICADOS</p>
+            <p className="text-md font-display font-bold text-brand-cyan mt-0.5">
+              {dossiers.filter(d => d.status === 'publicado').length}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        
+        {/* Left List */}
+        <div className="xl:col-span-1 flex flex-col gap-4">
+          <h3 className="text-xs font-mono uppercase text-brand-cyan">Ordens de Serviço sob Monitoramento</h3>
+          <div className="flex flex-col gap-3">
+            {dossiers.map(d => (
+              <div
+                key={d.id}
+                onClick={() => { if (!editingId) startEditing(d); }}
+                className={`liquid-glass p-4 rounded-xl border transition-all cursor-pointer ${
+                  editingId === d.id
+                    ? 'border-brand-cyan'
+                    : d.has_forbidden_word
+                    ? 'border-brand-orange/40 bg-brand-orange/5 hover:border-brand-orange'
+                    : 'border-white/10 hover:border-white/20'
+                }`}
+              >
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <h4 className="text-xs font-display font-bold">{d.client_name}</h4>
+                    <p className="text-[10px] text-brand-muted flex items-center gap-1 mt-0.5">
+                      <MapPin className="w-3 h-3 text-brand-cyan" />
+                      {d.location_city} / {d.location_uf}
+                    </p>
+                  </div>
+                  <span className={`px-1.5 py-0.5 rounded font-mono font-bold text-[8px] uppercase ${
+                    d.status === 'publicado'
+                      ? 'bg-brand-cyan/20 text-brand-cyan border border-brand-cyan/40'
+                      : d.status === 'pendente_revisao'
+                      ? 'bg-brand-orange/20 text-brand-orange border border-brand-orange/40'
+                      : 'bg-white/10 text-brand-offwhite/70 border border-white/20'
+                  }`}>
+                    {d.status}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 mt-3 border-t border-white/5 pt-3 text-[9px] font-mono text-brand-muted">
+                  <div>
+                    <span className="block">CABOS:</span>
+                    <span className="font-bold text-brand-offwhite">{d.km_cabeamento} km</span>
+                  </div>
+                  <div>
+                    <span className="block">ANCO.:</span>
+                    <span className="font-bold text-brand-offwhite">{d.pontos_ancoragem} un</span>
+                  </div>
+                  <div>
+                    <span className="block">TERRA:</span>
+                    <span className="font-bold text-brand-offwhite">{d.resistencia_ohm} Ω</span>
+                  </div>
+                </div>
+
+                {/* Warning icon for forbidden words */}
+                {d.has_forbidden_word && (
+                  <div className="mt-3 bg-brand-orange/10 border border-brand-orange/30 p-2 rounded text-[9px] text-brand-orange flex items-center gap-1.5 font-mono uppercase">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>Termo Banido Detectado pela IA!</span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Right Editor Panel */}
+        <div className="xl:col-span-2">
+          {editingId ? (
+            <div className="liquid-glass p-6 rounded-xl border border-brand-cyan/30 flex flex-col gap-5 relative">
+              <div className="flex justify-between items-start pb-4 border-b border-white/10">
+                <div>
+                  <span className="text-[10px] font-mono uppercase text-brand-cyan">MODO DE AUDITORIA EDITORIAL</span>
+                  <h3 className="text-md font-display font-bold">Ajustes Inline e Redação Técnica</h3>
+                </div>
+                <button
+                  onClick={() => setEditingId(null)}
+                  className="text-xs font-mono uppercase text-brand-muted hover:text-brand-offwhite bg-white/5 px-2.5 py-1 rounded"
+                >
+                  Cancelar
+                </button>
+              </div>
+
+              {/* Form fields */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-mono uppercase text-brand-muted">Nome do Cliente</label>
+                  <input
+                    type="text"
+                    value={clientName}
+                    onChange={(e) => setClientName(e.target.value)}
+                    className="bg-brand-navy border border-white/10 rounded-lg p-2.5 text-xs text-brand-offwhite focus:outline-none focus:border-brand-cyan"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-mono uppercase text-brand-muted">Cidade</label>
+                  <input
+                    type="text"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    className="bg-brand-navy border border-white/10 rounded-lg p-2.5 text-xs text-brand-offwhite focus:outline-none focus:border-brand-cyan"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[10px] font-mono uppercase text-brand-muted">Estado (UF)</label>
+                  <select
+                    value={uf}
+                    onChange={(e) => setUf(e.target.value)}
+                    className="bg-brand-navy border border-white/10 rounded-lg p-2.5 text-xs text-brand-offwhite focus:outline-none focus:border-brand-cyan"
+                  >
+                    <option value="RS">RS - Rio Grande do Sul</option>
+                    <option value="SC">SC - Santa Catarina</option>
+                    <option value="PR">PR - Paraná</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-4">
+                
+                {/* Narrativa Contexto */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between items-center text-[10px] font-mono">
+                    <span className="text-brand-muted uppercase">1. CONTEXTO DO SERVIÇO</span>
+                    <span className="text-brand-cyan uppercase">SUGESTÃO DA IA</span>
+                  </div>
+                  <textarea
+                    value={narrativeContext}
+                    onChange={(e) => setNarrativeContext(e.target.value)}
+                    className="bg-brand-navy border border-white/10 rounded-lg p-3 text-xs text-brand-offwhite h-24 focus:outline-none focus:border-brand-cyan font-sans"
+                  />
+                </div>
+
+                {/* Narrativa Desafio */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between items-center text-[10px] font-mono">
+                    <span className="text-brand-muted uppercase">2. DESAFIOS MITIGADOS</span>
+                    <span className="text-brand-cyan uppercase">SUGESTÃO DA IA</span>
+                  </div>
+                  <textarea
+                    value={narrativeChallenge}
+                    onChange={(e) => setNarrativeChallenge(e.target.value)}
+                    className="bg-brand-navy border border-white/10 rounded-lg p-3 text-xs text-brand-offwhite h-24 focus:outline-none focus:border-brand-cyan font-sans"
+                  />
+                </div>
+
+                {/* Fechamento Tecnico / Compliance statement */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex justify-between items-center text-[10px] font-mono">
+                    <span className="text-brand-muted uppercase">3. FECHAMENTO TÉCNICO REGULATÓRIO</span>
+                    <span className="text-brand-cyan uppercase">SUGESTÃO DA IA</span>
+                  </div>
+                  <textarea
+                    value={narrativeClosure}
+                    onChange={(e) => setNarrativeClosure(e.target.value)}
+                    className="bg-brand-navy border border-white/10 rounded-lg p-3 text-xs text-brand-offwhite h-24 focus:outline-none focus:border-brand-cyan font-sans"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-white/10 flex justify-between items-center gap-4">
+                <button
+                  onClick={handleSaveEdit}
+                  className="bg-white/5 hover:bg-white/10 text-brand-offwhite border border-white/10 hover:border-white/20 px-4 py-2 rounded-lg text-xs font-display font-medium transition-all"
+                >
+                  Salvar Edição Rápida
+                </button>
+
+                <button
+                  onClick={() => handlePublish(dossiers.find(d => d.id === editingId)!)}
+                  disabled={publishing}
+                  className="bg-brand-cyan text-brand-navy hover:bg-brand-cyan/85 px-6 py-2.5 rounded-lg text-xs font-display font-bold transition-all inline-flex items-center gap-1.5 shadow"
+                >
+                  {publishing ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      Publicando...
+                    </>
+                  ) : (
+                    <>
+                      <FileCheck className="w-4 h-4" />
+                      Aprovar e Publicar
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="border-2 border-dashed border-white/10 rounded-xl p-12 text-center bg-white/5 flex flex-col items-center justify-center gap-2 h-full min-h-[400px]">
+              <Workflow className="w-10 h-10 text-brand-cyan/40" />
+              <h3 className="text-sm font-display font-bold mt-2">Nenhum Dossiê em Edição</h3>
+              <p className="text-xs text-brand-muted max-w-sm mt-1">
+                Selecione um relatório na coluna à esquerda para iniciar a revisão de conformidade jurídica, editar as seções geradas por IA e liberar a página do cliente.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// PERSONA 3: PUBLIC CLIENT DOSSIER VIEW
+// ==========================================
+function PublicDossierView({
+  dossiers,
+  activeDossier,
+  setSelectedDossierId
+}: {
+  dossiers: Dossier[];
+  activeDossier: Dossier;
+  setSelectedDossierId: (id: string) => void;
+}) {
+  const [sliderPositions, setSliderPositions] = useState<{ [key: string]: number }>({});
+
+  const handleSliderChange = (stepId: string, val: number) => {
+    setSliderPositions(prev => ({
+      ...prev,
+      [stepId]: val
+    }));
+  };
+
+  // Check if active OS is published
+  const isPublished = activeDossier?.status === 'publicado';
+
+  return (
+    <div className="flex flex-col gap-6 flex-1">
+      
+      {/* Selector of OS for showcase */}
+      <div className="bg-white/5 border border-white/10 p-4 rounded-xl flex flex-col md:flex-row justify-between items-center gap-4">
+        <div>
+          <h3 className="text-xs font-mono uppercase text-brand-cyan">Simulação de Página Exclusiva do Cliente</h3>
+          <p className="text-[10px] text-brand-muted mt-0.5">
+            Visualize o dossiê final exatamente como o provedor de internet (ISP) o acessará pelo link comercial enviado.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <label className="text-xs font-mono text-brand-muted uppercase">EXIBIR DOSSIÊ DA OS:</label>
+          <select
+            value={activeDossier?.id || ''}
+            onChange={(e) => setSelectedDossierId(e.target.value)}
+            className="bg-brand-navy border border-white/20 rounded-lg py-1.5 px-3 text-xs text-brand-offwhite focus:outline-none focus:border-brand-cyan"
+          >
+            {dossiers.map(d => (
+              <option key={d.id} value={d.id}>
+                {d.client_name} - {d.location_city}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {!isPublished ? (
+        <div className="border-2 border-dashed border-brand-orange/20 rounded-2xl p-12 text-center bg-brand-orange/5 flex flex-col items-center justify-center gap-3 min-h-[400px]">
+          <Lock className="w-12 h-12 text-brand-orange animate-bounce" />
+          <h3 className="text-lg font-display font-bold text-brand-orange">Dossiê Não Publicado Ainda</h3>
+          <p className="text-xs text-brand-muted max-w-md mt-1">
+            Esta ordem de serviço da <strong>{activeDossier?.client_name}</strong> está em status de <strong>{activeDossier?.status}</strong>. 
+            Vá até a aba de **Dashboard (Revisão)** ou salve o checklist de campo e envie para processamento por IA para publicá-lo.
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-8">
+          
+          {/* CLIENT PAGE BRAND HEADER (Highly structured in Liquid Signal theme) */}
+          <div className="liquid-glass p-8 rounded-2xl border border-white/10 flex flex-col md:flex-row justify-between items-start md:items-center gap-6 relative overflow-hidden">
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono uppercase tracking-widest text-brand-cyan px-2.5 py-1 bg-brand-cyan/10 border border-brand-cyan/20 rounded">
+                  DOCUMENTAÇÃO TÉCNICA OFICIAL
+                </span>
+                <span className="text-[10px] font-mono uppercase text-brand-muted">
+                  ID: {activeDossier.id.substring(0, 8)}
+                </span>
+              </div>
+              <h2 className="text-3xl font-display font-bold tracking-tight text-brand-offwhite md:max-w-xl">
+                Dossiê de Serviço Técnico
+              </h2>
+              <div className="flex flex-wrap items-center gap-y-2 gap-x-4 text-xs text-brand-muted mt-1 font-sans">
+                <span className="flex items-center gap-1">
+                  <MapPin className="w-3.5 h-3.5 text-brand-cyan" />
+                  {activeDossier.location_city} / {activeDossier.location_uf}
+                </span>
+                <span className="flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5 text-brand-cyan" />
+                  Concluído em: {new Date(activeDossier.created_at).toLocaleDateString('pt-BR')}
+                </span>
+              </div>
+            </div>
+
+            {/* Compliance Badges strictly governed by checkboxes (Decision 3-B) */}
+            <div className="flex flex-row md:flex-col lg:flex-row gap-3">
+              <div className={`p-4 rounded-xl border flex items-center gap-3 text-left transition-all ${
+                activeDossier.nr35_atestada
+                  ? 'bg-brand-cyan/10 border-brand-cyan/40 text-brand-cyan'
+                  : 'bg-white/5 border-white/10 text-brand-muted'
+              }`}>
+                <FileText className={`w-8 h-8 ${activeDossier.nr35_atestada ? 'text-brand-cyan' : 'text-brand-muted'}`} />
+                <div>
+                  <h4 className="text-xs font-mono uppercase tracking-wider font-bold">CONFORME NR-35</h4>
+                  <p className="text-[9px] font-sans">Trabalho em Altura Atestado</p>
+                </div>
+              </div>
+
+              <div className={`p-4 rounded-xl border flex items-center gap-3 text-left transition-all ${
+                activeDossier.nr10_atestada
+                  ? 'bg-brand-cyan/10 border-brand-cyan/40 text-brand-cyan'
+                  : 'bg-white/5 border-white/10 text-brand-muted'
+              }`}>
+                <Activity className={`w-8 h-8 ${activeDossier.nr10_atestada ? 'text-brand-cyan' : 'text-brand-muted'}`} />
+                <div>
+                  <h4 className="text-xs font-mono uppercase tracking-wider font-bold">CONFORME NR-10</h4>
+                  <p className="text-[9px] font-sans">Segurança Elétrica Atestada</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Context & Desafio */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            
+            {/* Context Narrative */}
+            <div className="lg:col-span-8 liquid-glass p-6 rounded-2xl border border-white/10 flex flex-col gap-4">
+              <div className="flex items-center gap-2 pb-2 border-b border-white/10">
+                <FileText className="w-4 h-4 text-brand-cyan" />
+                <h3 className="text-xs font-mono uppercase text-brand-cyan font-bold tracking-wider">Metadados de Obra & Contextualização</h3>
+              </div>
+              <div className="text-xs text-brand-offwhite/90 leading-relaxed font-sans flex flex-col gap-3">
+                <p>{activeDossier.contexto_narrativa}</p>
+                <p className="border-l-2 border-brand-cyan/40 pl-3 bg-white/5 py-3 rounded-r text-brand-cyan font-mono italic">
+                  {activeDossier.fechamento_tecnico}
+                </p>
+              </div>
+            </div>
+
+            {/* Quick telemetry metrics */}
+            <div className="lg:col-span-4 flex flex-col gap-6">
+              
+              <div className="liquid-glass p-6 rounded-2xl border border-white/10 flex flex-col gap-4">
+                <div className="flex items-center gap-2 pb-2 border-b border-white/10">
+                  <Activity className="w-4 h-4 text-brand-cyan" />
+                  <h3 className="text-xs font-mono uppercase text-brand-cyan font-bold tracking-wider">Telemetria de Campo</h3>
+                </div>
+                <div className="flex flex-col gap-3 font-mono">
+                  <div className="flex justify-between items-center py-2 border-b border-white/5">
+                    <span className="text-[9px] text-brand-muted uppercase">Rota de Fiação</span>
+                    <span className="text-sm font-bold text-brand-cyan">{activeDossier.km_cabeamento} KM</span>
+                  </div>
+                  <div className="flex justify-between items-center py-2 border-b border-white/5">
+                    <span className="text-[9px] text-brand-muted uppercase">Pontos Vistoriados</span>
+                    <span className="text-sm font-bold text-brand-cyan">{activeDossier.pontos_ancoragem} UNIDADES</span>
+                  </div>
+                  <div className="flex justify-between items-center py-2 border-b border-white/5">
+                    <span className="text-[9px] text-brand-muted uppercase">Medição de Terra</span>
+                    <span className="text-sm font-bold text-brand-cyan">{activeDossier.resistencia_ohm} OHMS</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Legal liability sign */}
+              <div className="bg-brand-orange/5 border border-brand-orange/30 p-4 rounded-2xl flex flex-col gap-2 text-xs text-brand-orange">
+                <div className="flex items-center gap-1.5 font-mono uppercase font-bold text-[10px]">
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>Governança Jurídica</span>
+                </div>
+                <p className="text-[10px] text-brand-offwhite/80 font-sans leading-relaxed">
+                  Os relatórios e fotografias deste dossiê estão protegidos sob responsabilidade civil e técnica de <strong>Rafael (Diretor de Operações)</strong>, com rastreabilidade criptografada.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Section: Before/After Sliders for the 6 steps (Decision 2-A) */}
+          <div className="flex flex-col gap-4">
+            <div className="flex items-center gap-2 pb-2 border-b border-white/10">
+              <Eye className="w-4 h-4 text-brand-cyan" />
+              <h3 className="text-xs font-mono uppercase text-brand-cyan font-bold tracking-wider">Registro Fotográfico Interativo (Antes e Depois)</h3>
+            </div>
+            
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {activeDossier.dossier_steps?.map(step => {
+                // Seed pictures if none present
+                const beforeImg = `https://picsum.photos/seed/before${step.step_index}/800/600`;
+                const afterImg = step.image_url || `https://picsum.photos/seed/after${step.step_index}/800/600`;
+
+                return (
+                  <div key={step.id} className="liquid-glass rounded-2xl border border-white/10 overflow-hidden flex flex-col">
+                    
+                    {/* High-Performance Pointer-based Slider */}
+                    <BeforeAfterSlider
+                      stepId={step.id}
+                      stepIdx={step.step_index}
+                      stepTitle={step.step_title}
+                      beforeImg={beforeImg}
+                      afterImg={afterImg}
+                    />
+
+                    {/* Step descriptions */}
+                    <div className="p-4 flex flex-col gap-1.5 flex-1 justify-between">
+                      <div>
+                        <span className="text-[8px] font-mono uppercase text-brand-cyan font-bold">ETAPA {step.step_index}</span>
+                        <h4 className="text-xs font-display font-bold leading-tight line-clamp-1 text-brand-offwhite">{step.step_title}</h4>
+                        <p className="text-[10px] text-brand-muted mt-1 leading-relaxed font-sans line-clamp-2">
+                          {step.refined_text || step.transcribed_text}
+                        </p>
+                      </div>
+                      <div className="pt-2 border-t border-white/5 flex justify-between items-center text-[8px] text-brand-muted font-mono uppercase">
+                        <span>CONFORME NR DE SEGURANÇA</span>
+                        <span>EM TEMPO REAL</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==========================================
+// COMPONENTE: SLIDER ANTES E DEPOIS PREMIUM (POINTER EVENTS & HAPTIC)
+// ==========================================
+interface BeforeAfterSliderProps {
+  stepId: string;
+  stepIdx: number;
+  stepTitle: string;
+  beforeImg: string;
+  afterImg: string;
+}
+
+function BeforeAfterSlider({
+  stepId,
+  stepIdx,
+  stepTitle,
+  beforeImg,
+  afterImg
+}: BeforeAfterSliderProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [sliderPos, setSliderPos] = useState<number>(50);
+  const [isSliding, setIsSliding] = useState<boolean>(false);
+  const [containerWidth, setContainerWidth] = useState<number>(400);
+
+  // Safely observe container size using ResizeObserver (Decision 4-B / Responsive Guidelines)
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, []);
+
+  // Smooth slide update handler
+  const handleMove = (clientX: number) => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const percentage = Math.max(0, Math.min(100, (x / rect.width) * 100));
+    setSliderPos(percentage);
+    
+    // Haptic feedback trigger for mobile touch interactions
+    if (typeof window !== 'undefined' && window.navigator && window.navigator.vibrate) {
+      window.navigator.vibrate(5);
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setIsSliding(true);
+    handleMove(e.clientX);
+    if (containerRef.current) {
+      containerRef.current.setPointerCapture(e.pointerId);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!isSliding) return;
+    handleMove(e.clientX);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    setIsSliding(false);
+    if (containerRef.current) {
+      containerRef.current.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative aspect-[4/3] w-full overflow-hidden select-none bg-brand-navy cursor-ew-resize rounded-t-2xl touch-none group"
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+    >
+      {/* BEFORE IMAGE (Always back) */}
+      <img
+        src={beforeImg}
+        alt="Situação de Não Conformidade"
+        className="absolute inset-0 w-full h-full object-cover filter grayscale brightness-75 transition-all duration-200"
+        referrerPolicy="no-referrer"
+      />
+
+      {/* AFTER IMAGE (Absolutely overlayed, width clipped by slider position) */}
+      <div
+        className="absolute inset-0 overflow-hidden pointer-events-none"
+        style={{ width: `${sliderPos}%` }}
+      >
+        <img
+          src={afterImg}
+          alt="Intervenção Técnica Executada"
+          className="absolute inset-0 w-full h-full object-cover max-w-none"
+          style={{ width: containerWidth, height: '100%' }}
+          referrerPolicy="no-referrer"
+        />
+      </div>
+
+      {/* Design Labels at root of slider container to prevent clipping during slide */}
+      <div className="absolute top-4 left-4 z-20 px-2.5 py-1 bg-black/60 backdrop-blur-md rounded text-[9px] font-mono tracking-wider text-brand-offwhite pointer-events-none">
+        ANTES (NÃO-CONFORMIDADE)
+      </div>
+      <div className="absolute top-4 right-4 z-20 px-2.5 py-1 bg-brand-cyan/20 backdrop-blur-md rounded text-[9px] font-mono tracking-wider text-brand-cyan border border-brand-cyan/30 pointer-events-none">
+        DEPOIS (INSTALAÇÃO)
+      </div>
+
+      {/* SLIDER CONTROLLER HANDLE BAR */}
+      <div
+        className="absolute top-0 bottom-0 w-0.5 bg-brand-cyan z-20 pointer-events-none"
+        style={{ left: `${sliderPos}%` }}
+      >
+        <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-brand-navy border-2 border-brand-cyan flex items-center justify-center shadow-lg shadow-brand-cyan/40 scale-100 hover:scale-110 transition-transform duration-150">
+          <SlidersHorizontal className="w-3.5 h-3.5 text-brand-cyan animate-pulse" />
+        </div>
+      </div>
+    </div>
+  );
+}

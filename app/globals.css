@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-manrope), sans-serif;
+  --font-display: var(--font-space-grotesk), sans-serif;
+  --font-mono: var(--font-jetbrains-mono), monospace;
+
+  --color-brand-navy: #0a1c2e;
+  --color-brand-cyan: #38d6c8;
+  --color-brand-orange: #f47b20;
+  --color-brand-offwhite: #faf9f5;
+  --color-brand-muted: #94a3b8;
+}
+
+/* Base custom classes & scrollbar styling */
+@layer base {
+  body {
+    background-color: #0a1c2e;
+    color: #faf9f5;
+    font-family: var(--font-manrope), sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Liquid Glass Glassmorphism effect */
+.liquid-glass {
+  background: rgba(10, 28, 46, 0.65);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+  border-top: 1px solid rgba(255, 255, 255, 0.18); /* top-lit highlight */
+}
+
+.liquid-glass-hover {
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.liquid-glass-hover:hover {
+  background: rgba(10, 28, 46, 0.8);
+  border-color: rgba(56, 214, 200, 0.3);
+  box-shadow: 0 12px 40px 0 rgba(56, 214, 200, 0.1);
+}
+
+/* Custom scrollbar for professional look */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a1c2e;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #38d6c8;
+}
+
+/* Sophisticated Dark specific helper classes */
+.sidebar-step {
+  transition: all 0.3s ease;
+}
+
+.sidebar-step.active {
+  background: rgba(56, 214, 200, 0.1);
+  border-left: 4px solid #38d6c8;
+}
+
+.sidebar-step.completed .step-circle {
+  background: #38d6c8;
+  color: #0a1c2e;
+}
+
+.slider-curtain {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 2px;
+  height: 100%;
+  background: #38d6c8;
+  z-index: 10;
+}
+
+.slider-curtain::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 24px;
+  height: 24px;
+  background: #38d6c8;
+  border-radius: 50%;
+  box-shadow: 0 0 15px rgba(56, 214, 200, 0.5);
+}
+
+

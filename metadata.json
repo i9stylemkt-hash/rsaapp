@@ -1,0 +1,6 @@
+{
+  "name": "Gerador de Dossiês - RSA Infralink",
+  "description": "Plataforma inteligente de captação de dados de campo e geração de Dossiês de Serviço em conformidade regulatória NR-10 e NR-35 para telecomunicações no Sul do Brasil.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
