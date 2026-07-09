@@ -44,6 +44,9 @@ export async function PUT(
       desafio_narrativa,
       fechamento_tecnico,
       dossier_steps,
+      data_inicio,
+      data_fim,
+      dias_execucao,
     } = body;
 
     // Region restriction
@@ -72,6 +75,7 @@ export async function PUT(
       dossier_steps.forEach((step: any) => {
         checkText(step.transcribed_text);
         checkText(step.refined_text);
+        checkText(step.local_especifico);
       });
     }
 
@@ -92,6 +96,9 @@ export async function PUT(
       fechamento_tecnico: fechamento_tecnico !== undefined ? fechamento_tecnico : dossier.fechamento_tecnico,
       has_forbidden_word: hasForbidden || dossier.has_forbidden_word,
       dossier_steps: dossier_steps !== undefined ? dossier_steps : dossier.dossier_steps,
+      data_inicio: data_inicio !== undefined ? data_inicio : dossier.data_inicio,
+      data_fim: data_fim !== undefined ? data_fim : dossier.data_fim,
+      dias_execucao: dias_execucao !== undefined ? (dias_execucao === "" ? undefined : Number(dias_execucao)) : dossier.dias_execucao,
     };
 
     // Rule of Gold: if supervisor edits and clears out all banned words, we can reset has_forbidden_word

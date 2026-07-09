@@ -13,6 +13,7 @@ export interface DossierStep {
   image_url?: string;
   status_ok: boolean;
   created_at: string;
+  local_especifico?: string;
 }
 
 export interface Dossier {
@@ -33,6 +34,9 @@ export interface Dossier {
   fechamento_tecnico: string;
   created_at: string;
   dossier_steps: DossierStep[];
+  data_inicio?: string;
+  data_fim?: string;
+  dias_execucao?: number;
 }
 
 const DB_PATH = path.join(process.cwd(), 'dossiers_db.json');
